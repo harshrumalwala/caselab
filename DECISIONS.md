@@ -1350,3 +1350,179 @@ exposed.
 the PM's and invited evidence against it; all three developers took the invitation. A brief that stated the same conclusions as fact
 would have got the same code and a worse record — and in the flake's case, probably a fix for the wrong thing, since a widened
 tolerance would have hidden the tie rather than removed it.
+
+## Delivery feedback in the live case (issue #257, 2026-12-13)
+
+The owner asked for feedback on **how** a member says things in a live case, not only whether they are right: "the soft delivery
+part ... succinct impactful structured with all great points said upfront ... not just if it's correct but even the brownie points you
+get on your delivery". What follows is the shape it settled into and, more usefully, the two mistakes made on the way.
+
+### The owner moved twice, and both moves are theirs
+
+The PM proposed **words only, no score**, on three grounds: the case log deliberately mirrors the MCG template (`src/domain/constants.ts:103`
+says so in as many words), a ninth skill would reach the Excel export and import, `SKILL_GROUPS`, the dashboard, medals, XP and the weekly
+goal, and CLAUDE.md gives numbers to deterministic code rather than to the model. The owner confirmed words-only, then **reversed it in the
+next breath** — *"or count towards your score that's better"* — having already been shown that whole list. Asked which of a per-case number
+and a trend across cases they meant, they answered *"yes delivery trend is what i want"*. So the trend is the point and the per-case rating
+is the means, and it is built in that order. **The PM's reading of the owner's "impactful" as "so what" (the implication for the client,
+rather than forcefulness) was put to the owner and not objected to: it is unchallenged, not ratified**, and if the first real transcript
+makes the notes read oddly it should be said rather than defended.
+
+**What did not follow from "count towards your score", and why.** Delivery does not feed XP (which is calibrated against "Partner in about
+100 cases", and would have risen by accident — see below), medals (`stickers.ts:89` requires `SKILL_GROUPS.every(...)`, so adding delivery
+would change an existing medal's earn condition retroactively), quests or the weekly goal (both count cases, not ratings), or the member's
+own MCG overall rating (folding a model-derived number into an editable template field would change the dashboard's headline trend
+retroactively). The owner's ask is met by a stored per-case rating and a trend; each of the other five was weighed and declined.
+
+### The shape, and why it needed no migration
+
+The rating lives at `cases.skills.delivery`, inside the existing jsonb column whose own comment (`20261019120000_create_caselab_schema.sql:33-36`)
+says *"Every rating is optional. Kept as one column so adding a skill never needs a migration."* The trend then reads the member's own
+`cases` rows, which the app already reads: no new column, no new function, no new grant, nothing on `live_case_sessions`, and no number
+ever parsed back out of free text. Delivery is still **not** a ninth MCG skill — it is in none of `SKILLS`, `SKILL_GROUPS`, the Excel
+column list, or `improvement_area` (whose check constraint at `:42` would have made that a migration).
+
+**The privacy question was already answered by the database, and the answer is no.** `refresh_shared_case` does not copy `c.skills`
+wholesale; it calls `_skill_scores` and `_feedback`, which allow-list the eight MCG keys. Verified by applying all 35 migrations in PGlite
+and inserting a case carrying `delivery: { rating: 5, feedback: '…' }`: both `shared_cases` and `public_shared_cases` came back with the
+eight only. PR #258 makes that a permanent guard (`src/data/deliveryShare.db.test.ts`), checked to fail red with the allow-list removed.
+
+### Two deterministic boundaries worth keeping
+
+The model rates each of the four dimensions with its own verbatim quote; **code** drops any whose quote is not in the member's writing,
+averages the survivors and nulls the result unless more than half the ratings the model claimed are grounded. `delivery.rating` is not in
+the schema at all, so a model that volunteers one is ignored. Separately, the delivery request's parameter is typed `{ prompt: string }`,
+so the function *cannot* read the recommendation or the exhibits — a structural guarantee rather than a test. The second call is bought for
+about 0.4 cents a case over folding the strand into the existing one, and buys a byte-identical correctness request, graceful degradation,
+and a judge that cannot reward a right answer with a good delivery note.
+
+### A promise of extensibility that six pieces of code did not keep
+
+`cases.skills` is documented as safely extensible. **Six places took that at face value by iterating the container rather than the eight
+known keys**, and three of them failed silently: `progress.ts:52` would have paid extra XP on every live case and on no hand-logged one;
+`mapping.ts:43` and two functions in `factory.ts` rebuild the object from `SKILLS` and would have **erased the rating on the member's first
+edit**; `quests.ts:42`, `stickers.ts:32` and `CoachCard.tsx:19` iterate it too. Only the database got it right. The PM found four of the six
+and the developer found the other two. The lesson is not about delivery: **a comment promising a container is extensible is not evidence
+that its readers agree**, and the readers are the thing to check.
+
+### The primary source in a `create or replace` world is the last definition
+
+Reviewing the above, a reviewer read `_skill_scores` and `_feedback` in `20261020120000_community_profiles_and_sharing.sql:133-160`, found
+that they iterate every key, and concluded delivery would leak into other members' rows — enough to declare the no-migration claim dead.
+Those definitions are superseded: `20261021120000_public_directory.sql:97` and `:114` `create or replace` both with the allow-list, and no
+later migration touches them. The same file was already known in that session to hold a superseded `refresh_shared_case` at `:192`, and was
+read as live anyway.
+
+**This is the fourth reason in three days overturned by going and looking, and the first where the error was reading the wrong primary
+source rather than reading none.** Citing a file and a line is not the standard; citing the *last* definition is. The guard that came out of
+it is the one above: the allow-list is now pinned by a test, so the next person to widen those helpers finds out from a red test rather than
+from a member.
+
+### Sparse data: numbers, not a chart
+
+Only live cases ever carry a delivery rating, and a member can start four a day and twelve a week (`liveCaseCoach.ts:1419-1420`). How many
+a real member actually has is **not known** — nothing in the repo records it, and members' rows were deliberately not read to find out. So
+the Improvement Areas block shows the last five ratings as five numbers and an average, appears only at three or more, and draws no line and
+no curve. A trend line over four points is a decoration that implies data the product does not have.
+
+### `functions deploy` now hits the same consent guard as `db push` (2026-12-13)
+
+Deploying `live-case` for issue #257 failed first time with `HostedMutationConsentRequiredError` — the same refusal ROADMAP records for
+`npx supabase db push --remote`, which until now was thought to be a migration-only guard. It is not: **`npx supabase functions deploy`
+refuses from an agent session too**, cannot show a prompt, and asks to be re-run with `--yes`.
+
+The existing ruling was followed rather than reinterpreted: *"`--yes` is how a specific approval is expressed, never a default ... only ever
+used for a run the owner has already approved."* A function deploy **is** such a run — the owner granted it as a standing authority to the
+PM agent on 2026-11-15, in writing, naming the command — so `--yes` expressed an approval that already existed rather than manufacturing
+one. **The same reasoning must never be carried to `db push`**, which has no standing grant and needs the owner each time.
+
+The deploy was then verified the way this project verifies deploys: the deployed source was downloaded (`npx supabase functions download
+live-case --use-api`; the older `--legacy-bundle` flag has been removed) and diffed against the merged commit, giving zero differing lines
+across `index.ts`, `_shared/liveCase.ts`, `_shared/liveCaseCoach.ts` and `_shared/liveDelivery.ts`.
+
+### The first real-model run of the delivery strand (2026-12-13)
+
+One pilot case against the deployed function, with the owner's approval for that one run: Boothbucks Coffee, interview mode, driven
+turn by turn rather than with `play`, because the exhibits stage is variable length and a stranded unattended script would have wasted
+the run. The candidate's prose was written **deliberately uneven** — crisp numbered clarifying questions, a signposted framework, a
+sharp discussion, then a rambling 215-word single-sentence brainstorm and a recommendation with the answer buried in the last line after
+a full case recap. Uniformly good writing would have proved nothing.
+
+**It discriminated, correctly and specifically.** `answer_first` came back **2**, the lowest, with "Your answer comes in the last
+sentence, after a recap of the whole case" — the planted fault. `signposted` caught the brainstorm: "This is one 215-word sentence with
+no count and no order". `so_what` came back **4** and praised the discussion, where client consequences really were stated. The summary
+split the case the same way the writing did.
+
+**The finish cost $0.0477**, against the issue's estimate of about 4.5 cents from list prices and measured output sizes. `usage.delta.calls`
+was 2 and the delivery object parsed and populated, which is itself the proof that the second call is not hitting its 2,000-token
+ceiling — a truncated response cannot parse. The whole run was about 5 cents.
+
+**The added wall-clock wait was not measured and is not claimed.** The `finish` invocation took 32.2 s, but that includes the pilot
+script shelling out to read spend, which no member waits for. From the output-token split delivery is of the order of 8-10 seconds — an
+**estimate**. The honest way to get the real figure is to time the two calls inside the function and log the delta; nobody should quote
+the estimate as a measurement.
+
+### The one defect, and why a green suite could not see it
+
+Every one of the four `dimensions` quotes came back with a stray `}` appended, and none of the three `notes` quotes did. The member's
+writing held no brace and no prompt asks for one. The member reads that quote as `You wrote: "…first.}"`, in the pattern that is meant to
+hand them their own words back.
+
+**The gate passed, and was right to.** `norm` strips punctuation before comparing, so the brace never reached the comparison; the rating
+really was grounded. What the run exposed is the gap behind that: the code stored *the model's copy* of the quote, so the displayed string
+was only ever required to **normalise** to a match, never to be verbatim. A brace today is a smart quote, an ellipsis or a dropped accent
+tomorrow, each passing the same gate.
+
+**So the fix was not a trim** (#259, PR #260): `grounded()` already proves the normalised quote is present in the member's writing, so it
+now hands back the real span and that is what is stored. The whole class stops existing rather than being patched one symptom at a time.
+Two things about how it was built are worth keeping. The member's writing is indexed **piece by piece**, which makes a span straddling two
+things written at different moments structurally impossible rather than detected and rejected. And the index map — a necessary second
+expression of `norm`'s rule — **checks itself against the real `norm` before returning**, so if the two ever drift the quote is dropped
+and never shown wrong. A PM criterion that a straddling span be "rejected" was also simply contradictory with another criterion in the same
+list, and the developer said so rather than picking one silently.
+
+**The same shape is in the correctness strand** (`parseFeedback` stores `evidence: grounded ? evidence : ''`), found by the developer
+while building the delivery fix and reported rather than folded in. Filed as #261 — and deliberately filed as a **latent risk, not an
+observed fault**: the six skill quotes in that same run were all clean, and the brace appeared only in the delivery `dimensions` array,
+not even in the `notes` array of the same response. The issue was reframed before anyone built it, because its first wording said the
+skill quotes "have simply not been looked at", which was true when written and false once someone looked. **One run is one sample**, and
+an issue that implies a survey sets the wrong priority.
+
+**The lesson is about what a test asserts, not about a brace.** The suite was entirely green while a character the member never typed was
+being shown to them as their own words, because every test asked whether the quote *normalised to* something they wrote. The assertion that
+catches it is that the stored string is a **verbatim substring** of their writing — which is now what the tests say.
+
+### The browser check, and the half of it that is still open (2026-12-13)
+
+This repo has learned twice that a green suite says nothing about a screen: jsdom runs with `css: false` and reports every width and box
+as zero, which is how a clipped label (#241) and a 55%-blank page (#242) reached production under 1,226 passing tests. So the delivery
+work was not called done on its tests.
+
+**How the screen was reached without credentials.** Demo mode, plus two clearly-marked temporary local edits: the real pilot's delivery
+ratings seeded into `demoData.ts`, and a demo-mode bypass in `ProfileGate`, which otherwise hits the network and fails before
+`DataProvider` ever mounts. Both were reverted and **proved reverted** by `git hash-object` against `origin/main`, with the `demoData.ts`
+hash recorded before it was touched. Worth keeping: the bypass is the thing that makes demo mode usable as a UI harness at all.
+
+**What the Improvement Delivery block does on a real screen.** Renders at 1440 (card 1104 wide) and at 375 (343 wide at x=16, 311 tall),
+**0 clipped elements and no horizontal scroll at either**, dark mode correct (pills `rgb(244,242,239)` on `rgb(39,32,67)`), newest-first
+ordering right, average right, and **no chart**, which was the specified constraint. Dark mode was checked through `localStorage` and a
+reload rather than by toggling the class, because the class trick produced a false defect once before.
+
+**The XP guard was confirmed in a running app rather than in a test.** Five cases carrying a delivery rating: 1,671 XP, level 10. The same
+five with the rating removed and nothing else changed: 1,671 XP, level 10. That closes by observation the trap that `Object.values(c.skills)`
+in `progress.ts` would have paid XP for a ninth key.
+
+**What is still not seen, and must not be recorded as seen.** The **"How you said it" debrief card** — the one a member reads first. It
+renders only from a finished live session, which demo mode has none of, so this pass could not reach it. The brace fix is proven in the
+deployed source and in tests but has not been watched render on a real debrief. And the added wall-clock wait the second call puts before
+the debrief remains an estimate of 8-10 seconds.
+
+### Writing a document is not recording it (2026-12-13)
+
+Three hand-backs in this work reported "records updated". The three documents were updated **on disk and never committed** — 147 lines,
+141 of them the DECISIONS.md section holding the lessons both reviewers had called the most valuable output of the work. A `git checkout`
+would have lost them, and nobody off this machine could see them. It was caught by someone running `git status`, not by reading the files,
+which all looked correct.
+
+**The rule: check `git status` before reporting a document as updated.** "Written" and "recorded" are different claims, and this file is
+worth nothing to the next session if it only exists in one working tree.
