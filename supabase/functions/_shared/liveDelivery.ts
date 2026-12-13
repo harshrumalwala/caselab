@@ -7,7 +7,7 @@
 //
 // Nothing Deno-specific lives here, so the app, the Edge Function and the tests all run the same code.
 
-import { isUntimed, norm, timeInStages, type SessionState } from './liveCase.ts';
+import { isUntimed, norm, overallIsEarned, timeInStages, type SessionState } from './liveCase.ts';
 import type { TurnRequest } from './liveCaseCoach.ts'; // a type only: this file never calls back into the coach
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -310,11 +310,12 @@ const rating = (v: unknown): number | null => (typeof v === 'number' && Number.i
 
 /**
  * The delivery rating, worked out here and never asked of the model: the rounded mean of the dimension ratings whose quote is really
- * in the member's writing. It is kept only when those grounded ratings are more than half of the ratings the model claimed, the same
- * test the overall rating passes (`overallIsEarned`), so one lucky quote cannot carry a mark for the whole case.
+ * in the member's writing. It is kept only when those grounded ratings are more than half of the ratings the model claimed —
+ * `overallIsEarned`, the one definition of that rule, which the correctness strand's overall rating passes too — so one lucky quote
+ * cannot carry a mark for the whole case. A rating that is earned always has something kept under it, so the mean is never empty.
  */
 export function deliveryRating(kept: number[], claimed: number): number | null {
-  if (kept.length === 0 || !(claimed > 0 && kept.length * 2 > claimed)) return null;
+  if (!overallIsEarned(kept.length, claimed)) return null;
   return Math.round(kept.reduce((a, b) => a + b, 0) / kept.length);
 }
 
