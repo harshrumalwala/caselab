@@ -1539,6 +1539,12 @@ its report exactly where that work is — branch, worktree path, and committed o
 location. A handover that cannot be followed without reconstructing it is the same failure as a document that was never committed, and
 this project has now paid for it three times.
 
+**And a second lesson came out of finding it, which is really the same one this file keeps learning.** Two people ran `git status` in
+that worktree and both saw three modified files; the commit that followed carried five, because `README.md` had been edited in between
+— the developer was still writing while we looked. Nothing misreported anything. **A status check against live work is a snapshot with
+a time on it, not a conclusion**, exactly as the two #264 replays disagreed only because neither named the commit it ran on, and
+exactly as a "no open PR" reading went stale while a PR was being opened. Say when a reading was taken, or do not lean on it.
+
 ### The second pilot run, and the replay that stopped a wrong rollback (2026-12-13)
 
 A second owner-approved run ($0.0445, same case, same mode, **byte-identical candidate writing** to the first) was run after #259 and
