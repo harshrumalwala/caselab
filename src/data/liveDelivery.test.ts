@@ -12,12 +12,17 @@ import {
   deliveryRequest,
   deliveryRequest as buildRequest,
   emptyDelivery,
+  groundedSpan,
+  indexWriting,
   measureSurface,
+  memberWriting,
   parseDelivery,
   writingBySurface,
+  writingPieces,
+  type Delivery,
   type SurfaceFacts,
 } from '../../supabase/functions/_shared/liveDelivery';
-import type { LiveMode, SessionState } from '../../supabase/functions/_shared/liveCase';
+import { norm, type LiveMode, type SessionState } from '../../supabase/functions/_shared/liveCase';
 
 type Said = { stage: string; text: string; from?: 'user' | 'coach' };
 type Handed = { kind: string; text: string };
@@ -338,5 +343,242 @@ describe('what is kept of what the model sends back', () => {
     const empty = emptyDelivery();
     expect(empty).toMatchObject({ rating: null, summary: '', notes: [] });
     for (const key of DELIVERY_DIMENSIONS) expect(empty.dimensions[key]).toEqual({ rating: null, evidence: '' });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The quote the member reads is their own words (issue #259)
+// ---------------------------------------------------------------------------------------------------------------------------
+// The fixture is the real failure: the first run of this strand against the deployed function came back with a stray `}` on the end
+// of all four dimension quotes and on none of the three note quotes. The writing below is the candidate's own prose, written by hand
+// for that run; nothing of the case itself is here.
+
+const PILOT_WRITING = {
+  prompt:
+    "I'd like to check three things before I structure this. First, on the profit measure: when you say profit has barely moved, is that absolute gross profit dollars, or margin as a percentage of sales? Second, on scope: is the client's goal purely to restore profitability, or is there a target return on invested capital they need to hit? Third, on the store base: of the 400 stores, how many were opened in the last five years, and are the new ones company-owned or franchised?",
+  discussion:
+    'This isolates the problem entirely to the suburban stores. The 100 new urban stores earn 50 million on 200 million of revenue, a 25 percent margin, identical to the original 200. So urban expansion worked. The 100 new suburban stores take 100 million of revenue and lose 50 million, so they are running at minus 50 percent margin. They are half the revenue per store of urban and they are loss-making outright. Without them the chain would be earning 150 million instead of 100. The suburban stores are not diluting the average, they are destroying 50 million of profit a year.',
+  brainstorm:
+    "So there are a lot of different ways you could think about slicing the new shops and I think it probably depends a bit on what data is available but one thing that comes to mind is that you could look at them geographically, so like urban versus suburban versus rural, and obviously within urban there might be differences between a dense downtown location and somewhere more residential, and then there's also the question of what kind of site it is physically, like is it a standalone store with its own building or is it inside something else like a mall or an airport or a university campus, which also probably affects the rent quite a lot and the foot traffic too, and then separately from all of that you could think about when they opened because the ones opened in 2022 have had more time to mature than the ones opened in 2025 and stores usually take a while to build up a customer base, and I suppose also you could segment by what the competitive situation looks like nearby, whether there's another coffee chain on the same street, and format matters too, like whether it has a drive-through, which I think might actually be the biggest one because drive-through changes the whole economics.",
+  recommendation:
+    'When we started I thought the issue might be cost inflation or pricing, and we looked at the overall numbers first. Revenue had grown from 400 million to 700 million while profit stayed at 100 million, which told us something was wrong with the newer stores rather than the business as a whole. Then we broke the store base apart and found that the 100 new urban stores were performing at a 25 percent margin, exactly in line with the original 200, so the urban expansion was not the problem at all. The suburban stores were a different story: 100 million of revenue and a 50 million loss. We also talked about how you would want to test those stores individually against the 20 percent ROIC target rather than as a block, and separate the costs that genuinely disappear when you close a site from the ones that follow you anyway. Taking all of that together, and bearing in mind the capital tied up in those sites is dragging the denominator of ROIC down as well, my recommendation is that Boothbucks should exit the loss-making suburban stores and redirect that capital into urban openings.',
+};
+
+const pilotState = (): SessionState =>
+  stateOf({
+    says: [
+      { stage: 'prompt', text: PILOT_WRITING.prompt },
+      { stage: 'exhibits', text: PILOT_WRITING.discussion },
+    ],
+    handed: [
+      { kind: 'brainstorm', text: PILOT_WRITING.brainstorm },
+      { kind: 'recommendation', text: PILOT_WRITING.recommendation },
+    ],
+  });
+
+/** What the deployed function's second call actually sent back, brace for brace. */
+const PILOT_REPLY = {
+  summary:
+    'You sounded structured early on, with numbered clarifying questions and a clear framework, and your discussion work was crisp and tied to the client. Your brainstorm was one unbroken sentence, and your recommendation buried the answer in a recap of the case.',
+  dimensions: [
+    {
+      key: 'answer_first',
+      rating: 2,
+      evidence: 'When we started I thought the issue might be cost inflation or pricing, and we looked at the overall numbers first.}',
+    },
+    { key: 'tight', rating: 3, evidence: 'This isolates the problem entirely to the suburban stores.}' },
+    { key: 'signposted', rating: 3, evidence: "I'd like to check three things before I structure this. First, on the profit measure:}" },
+    { key: 'so_what', rating: 4, evidence: 'The suburban stores are not diluting the average, they are destroying 50 million of profit a year.}' },
+  ],
+  notes: [
+    {
+      surface: 'recommendation',
+      dimension: 'answer_first',
+      note: 'Your answer comes in the last sentence, after a recap of the whole case. Open with the recommendation, then give the two or three reasons behind it.',
+      evidence: 'my recommendation is that Boothbucks should exit the loss-making suburban stores and redirect that capital into urban openings.',
+    },
+    {
+      surface: 'brainstorm',
+      dimension: 'signposted',
+      note: 'This is one 215-word sentence with no count and no order. Say how many ways you will slice the stores, then number them.',
+      evidence:
+        'So there are a lot of different ways you could think about slicing the new shops and I think it probably depends a bit on what data is available',
+    },
+    {
+      surface: 'discussion',
+      dimension: 'so_what',
+      note: 'You turn the numbers into a client consequence each time. Keep doing that. Here the stakes are stated in dollars.',
+      evidence: 'Without them the chain would be earning 150 million instead of 100.',
+    },
+  ],
+};
+
+const quotesOf = (d: Delivery): string[] =>
+  [...DELIVERY_DIMENSIONS.map((k) => d.dimensions[k].evidence), ...d.notes.map((n) => n.evidence)].filter(Boolean);
+
+const onlyDimension = (key: string, rate: number, evidence: string, state: SessionState): Delivery =>
+  parseDelivery(JSON.stringify({ summary: 'You came across clearly.', dimensions: [{ key, rating: rate, evidence }], notes: [] }), state)!;
+
+describe('the quote a member reads is cut out of their own writing', () => {
+  it('keeps the rating the real run gave, and hands back the sentence without the brace the model added', () => {
+    const state = pilotState();
+    const d = parseDelivery(JSON.stringify(PILOT_REPLY), state)!;
+    expect(d.dimensions.answer_first).toEqual({
+      rating: 2,
+      evidence: 'When we started I thought the issue might be cost inflation or pricing, and we looked at the overall numbers first.',
+    });
+    expect(d.dimensions.tight).toEqual({ rating: 3, evidence: 'This isolates the problem entirely to the suburban stores.' });
+    expect(d.dimensions.signposted.rating).toBe(3);
+    expect(d.dimensions.so_what.rating).toBe(4);
+    expect(d.rating).toBe(3);
+    expect(quotesOf(d).join(' ')).not.toContain('}');
+  });
+
+  it('stores, on every dimension and every note, an exact substring of what the member wrote', () => {
+    const state = pilotState();
+    const d = parseDelivery(JSON.stringify(PILOT_REPLY), state)!;
+    const theirs = memberWriting(state);
+    expect(quotesOf(d)).toHaveLength(7);
+    for (const quote of quotesOf(d)) expect(theirs, quote).toContain(quote);
+    expect(d.notes).toHaveLength(3);
+  });
+
+  const mangled: Array<[string, string, string]> = [
+    [
+      'a brace the model appended',
+      'This isolates the problem entirely to the suburban stores.}',
+      'This isolates the problem entirely to the suburban stores.',
+    ],
+    [
+      'a curly quote where the member typed a straight one',
+      'I’d like to check three things before I structure this',
+      "I'd like to check three things before I structure this",
+    ],
+    [
+      'an ellipsis the model trailed off with',
+      'The suburban stores are not diluting the average…',
+      'The suburban stores are not diluting the average',
+    ],
+    ['a difference of case', 'WITHOUT THEM THE CHAIN WOULD BE EARNING 150 MILLION', 'Without them the chain would be earning 150 million'],
+    ['a re-punctuation of their sentence', 'So, urban expansion worked!', 'So urban expansion worked'],
+  ];
+
+  it.each(mangled)("keeps the rating and stores the member's own span through %s", (_what, sent, stored) => {
+    const state = pilotState();
+    const d = onlyDimension('tight', 4, sent, state);
+    expect(d.dimensions.tight).toEqual({ rating: 4, evidence: stored });
+    expect(memberWriting(state)).toContain(stored);
+    expect(d.rating).toBe(4);
+  });
+
+  it('still drops a quote the member never wrote, rating and all', () => {
+    const state = pilotState();
+    const d = parseDelivery(
+      JSON.stringify({
+        summary: 'You came across clearly.',
+        dimensions: [{ key: 'tight', rating: 5, evidence: 'the suburban stores were the best thing about the chain' }],
+        notes: [{ surface: 'brainstorm', dimension: 'tight', note: 'Number your ideas.', evidence: 'you listed them one by one and numbered each' }],
+      }),
+      state,
+    )!;
+    expect(d.dimensions.tight).toEqual({ rating: null, evidence: '' });
+    expect(d.notes).toEqual([]);
+    expect(d.rating).toBeNull();
+  });
+
+  it('refuses a span that runs out of one thing the member wrote and into the next', () => {
+    const state = stateOf({
+      handed: [
+        { kind: 'brainstorm', text: 'Weddings, conferences and away-days' },
+        { kind: 'recommendation', text: 'Close the suburban shops now' },
+      ],
+    });
+    const straddling = 'away-days Close the suburban';
+    // The pieces are joined with a newline, which `norm` turns into a space, so a check over the whole text would have allowed this.
+    expect(norm(memberWriting(state))).toContain(norm(straddling));
+    expect(groundedSpan(straddling, writingPieces(state))).toBeNull();
+    expect(onlyDimension('tight', 5, straddling, state).dimensions.tight).toEqual({ rating: null, evidence: '' });
+  });
+
+  it('cuts the span to 160 characters, leaves no whitespace on either end, and is still exactly their text', () => {
+    const spaced = Array.from({ length: 40 }, (_, i) => 'word' + i).join('   ');
+    const state = stateOf({ handed: [{ kind: 'recommendation', text: spaced }] });
+    const stored = groundedSpan(spaced, writingPieces(state))!;
+    expect(stored.length).toBeLessThanOrEqual(160);
+    expect(stored.length).toBeGreaterThan(140);
+    expect(stored).toBe(stored.trim());
+    expect(spaced).toContain(stored);
+    expect(stored).toContain('   '); // their spacing, not the model's tidied copy of it
+  });
+
+  it('keeps the floor: a quote under six characters is not evidence, however real it is', () => {
+    const state = pilotState();
+    expect(groundedSpan('urban', writingPieces(state))).toBeNull(); // five characters, and in their writing
+    expect(groundedSpan('urban ', writingPieces(state))).toBe('urban');
+  });
+
+  it('changes nothing about a response whose quotes are already verbatim', () => {
+    const state = pilotState();
+    const verbatim = {
+      ...PILOT_REPLY,
+      dimensions: PILOT_REPLY.dimensions.map((d) => ({ ...d, evidence: d.evidence.replace(/\}$/, '') })),
+    };
+    const clean = parseDelivery(JSON.stringify(verbatim), state)!;
+    const braced = parseDelivery(JSON.stringify(PILOT_REPLY), state)!;
+    expect(DELIVERY_DIMENSIONS.map((k) => clean.dimensions[k].rating)).toEqual([2, 3, 3, 4]);
+    expect(clean.rating).toBe(3);
+    expect(clean).toEqual(braced); // the brace changed nothing but the words the member reads
+    // Every quote still says the same thing, word for word, whichever way the model punctuated its copy.
+    for (const d of verbatim.dimensions) {
+      const stored = clean.dimensions[d.key as (typeof DELIVERY_DIMENSIONS)[number]].evidence;
+      expect(memberWriting(state)).toContain(stored);
+      expect(norm(stored)).toBe(norm(d.evidence));
+    }
+  });
+
+  it('ends a span on the last word of the quote, not on the punctuation the model wrapped it in', () => {
+    const state = pilotState();
+    const d = onlyDimension('signposted', 3, "I'd like to check three things before I structure this. First, on the profit measure:", state);
+    expect(d.dimensions.signposted.evidence).toBe("I'd like to check three things before I structure this. First, on the profit measure");
+    expect(memberWriting(state)).toContain(d.dimensions.signposted.evidence);
+  });
+
+  it('gives a clarifying question back with its question mark, whether or not the model quoted one', () => {
+    const state = pilotState();
+    const asked = 'is that absolute gross profit dollars, or margin as a percentage of sales';
+    expect(onlyDimension('signposted', 3, asked, state).dimensions.signposted.evidence).toBe(asked + '?');
+    expect(onlyDimension('signposted', 3, asked + '?', state).dimensions.signposted.evidence).toBe(asked + '?');
+    expect(memberWriting(state)).toContain(asked + '?');
+  });
+
+  it('carries a question mark and an exclamation mark off the end of a span, and nothing else', () => {
+    expect(groundedSpan('are we sure about that', ['Are we sure about that?! Here is why.'])).toBe('Are we sure about that?!');
+    expect(groundedSpan('of the 400 stores', ['of the 400 stores, how many are new?'])).toBe('of the 400 stores');
+    expect(groundedSpan('the suburban ones', ['(the suburban ones) lose money'])).toBe('the suburban ones');
+  });
+
+  it('indexes the writing exactly as `norm` reads it, so the map and the gate cannot drift apart', () => {
+    const samples = [
+      '',
+      '   ',
+      'plain words',
+      "I'd like to check three things — first, on the profit measure: 25% of $1.5m.",
+      'CAPS and MiXeD CaSe',
+      'smart “quotes”, an ellipsis… and an em-dash—here',
+      'accents: café, naïve, Æthel, ß, İstanbul',
+      'line\nbreaks\tand\ttabs',
+      'emoji 🙂 and surrogates',
+      '...leading dots and trailing dots...',
+      '%%% $$$ ... 123',
+      PILOT_WRITING.prompt,
+      PILOT_WRITING.brainstorm,
+    ];
+    for (const s of samples) expect(indexWriting(s).text, s).toBe(norm(s));
+  });
+
+  it('matches on the normalised text and renders the raw text, never the other way round', () => {
+    const pieces = ['Close the suburban shops: they lose 50 million a year.'];
+    expect(groundedSpan('close   the SUBURBAN shops', pieces)).toBe('Close the suburban shops');
+    expect(groundedSpan('close the urban shops', pieces)).toBeNull();
   });
 });

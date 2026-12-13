@@ -1154,24 +1154,48 @@ Four things it leaves rough, and a fifth kept as a note because it is resolved; 
 
 ## How you said it: the second feedback call (issue #257, 2026-12-13)
 
-Built, tested and merged with nothing of it seen against a real model. What is open:
+Built, tested and merged, then deployed and run once against a real model (2026-12-13, interview mode, one pilot transcript). The
+strand worked and discriminated — a buried recommendation scored 2 on `answer_first`, a 215-word single-sentence brainstorm was
+caught by `signposted` — and the run found one defect, which is issue #259 (below). What is open:
 
-- **Not deployed, and not measured.** `supabase/functions/**` is live only after `npx supabase functions deploy live-case`, so no
-  member gets the delivery strand until the owner deploys it. Two numbers the issue asks for can only come from a run against the
-  deployed function and are therefore still unknown: **the added wall-clock time** between the end of a case and the debrief
+- **Deployed, and still mostly not measured.** `supabase/functions/**` is live only after `npx supabase functions deploy live-case`;
+  that has been done for #257 and the pilot run proves it (a parsed delivery object and `usage.delta.calls = 2`). Any change to this
+  file since, #259 included, needs the deploy again. Two numbers the issue asks for were not read off that run and are still unknown: **the added wall-clock time** between the end of a case and the debrief
   appearing (the two Sonnet calls run one after the other inside `finishCase`), and **the real added cost** read from
   `live_case_sessions.state -> 'usage'`. The arithmetic in the issue says about +0.4 cents a case against a measured 3 cents; that is
   list prices and measured sizes, not a reading. If the wait turns out to be bad, the pre-approved fix is to save the correctness
   feedback first so the debrief paints and the delivery in a second save; the code today makes one save for both.
-- **Nothing has confirmed the delivery response is not a max-tokens stop.** `maxTokens: 2000` is derived from the parser's own caps
-  (about 850 tokens kept), not from a measured response. A truncated response simply does not parse, and the member sees the debrief
-  with no card, so the failure is quiet by design — which also means it would be invisible without looking at a transcript.
+- **`maxTokens: 2000` held on the one run there has been.** It was derived from the parser's own caps (about 850 tokens kept), not
+  from a measured response; the pilot of 2026-12-13 came back with a full delivery object — a summary, four dimensions and three
+  notes — so that response was not cut off. One case is not a measurement of the longest case. A truncated response simply does not
+  parse and the member sees the debrief with no card, so the failure stays quiet by design and would be invisible without a transcript.
 - **The run-up-opener list is a guess at what members write.** It is one-way, like `madeAStep`: it can say a part opened with a
   run-up and can never say it opened with the answer, so a miss costs the model a hint and never the member a mark. Which openers
   real members actually use has not been read off anything.
 - **The four dimension labels exist twice.** `DIMENSION_LABEL` in `supabase/functions/_shared/liveDelivery.ts` (for the prompt) and
   `DELIVERY_LABEL` in `src/domain/liveCase.ts` (for the screen). The screen cannot import the first, because that module holds the
   delivery prompts and none of the prompts ship to the browser. Four strings, in step by hand.
+- **The quote the member reads is now their own text; the correctness strand's is still the model's copy** (issue #259,
+  2026-12-13). The first real-model run put a stray `}` on the end of all four `dimensions` quotes (and on none of the three
+  `notes` quotes), and the gate passed them because `norm` strips punctuation before comparing. `grounded()` in
+  `supabase/functions/_shared/liveDelivery.ts` now hands back the span of `memberWriting(state)` the quote matched, and that is what
+  is stored, so the whole class — braces, smart quotes, ellipses, re-casing — cannot reach the screen. **`liveCaseCoach.ts` was
+  deliberately left alone**: `parseFeedback` there still writes `evidence: grounded ? evidence : ''`, the model's own string, so a
+  skill quote on the correctness side can still carry whatever the model appended. Nothing has reported one, and changing that gate
+  was out of scope of #259; the span finder (`groundedSpan`) is exported and would drop straight in.
+- **Two small things the span rule costs.** (1) A span runs from the first character `norm` keeps to the last, and then over any
+  `?` or `!` written straight after it, so a quoted clarifying question keeps its question mark and a quoted sentence keeps its
+  full stop (`norm`'s own). Any other mark the model's quote ended on — a colon, a comma, a closing bracket — is not carried, and
+  the span ends on the last word. The two-character extension is deliberately closed: widening it to "any punctuation" would hand
+  back trailing commas and unbalanced brackets. (2) An evidence string that normalises to nothing (`'!!!!!!'`) used to pass the
+  gate, because `''.includes('')` is true, and is now dropped. Both are pinned by tests in `src/data/liveDelivery.test.ts`.
+- **The index map is a second expression of `norm`'s rule.** `indexWriting` rebuilds the normalised text character by character so
+  it can record the raw span behind each character; `norm` itself is a three-step regex and could not be asked where a match came
+  from. They are held together two ways — a test that asserts `indexWriting(s).text === norm(s)` over a battery of awkward strings,
+  and a check inside `spanIn` that the slice it is about to return normalises back to the needle (a disagreement drops the quote
+  rather than showing a wrong one) — but they are still two pieces of code that have to mean the same thing.
+- **The "How you said it" card and the Improvement Delivery block are proved in jsdom only.** No browser has shown either of them,
+  which is the standing gap of "Nothing in the unit suite can see a layout defect" above. #259 did not close it and did not try.
 - **`cases.skills` now really does carry a key that is not one of the eight.** Six places walked the container rather than the
   log's eight skills; all six go through `mcgSkillValues` (`src/domain/constants.ts`) or name the keys, and `CaseSkills`
   (`src/domain/types.ts`) is the type that says the container is wider than the eight. The next `Object.values(c.skills)` written
