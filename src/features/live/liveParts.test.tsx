@@ -1,7 +1,10 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
 import type { LiveView, PublicExhibit } from '../../data/liveCase';
-import { ClockBar, ExhibitView } from './liveParts';
+import { fakeSpeech, type FakeSpeech } from '../../test/fakeSpeech';
+import { ChatInput, ClockBar, ExhibitView } from './liveParts';
+import { DICTATION_COPY, SILENCE_MS, TAIL_WAIT_MS } from './useDictation';
 
 const exhibit = (over: Partial<PublicExhibit> = {}): PublicExhibit => ({
   beat: 1,
@@ -544,5 +547,254 @@ describe('the progress strip of a live case', () => {
     const over = strip({ stage: 'done', status: 'done', endReason: 'completed' });
     expect(over.current).toEqual([]);
     expect(over.done).toEqual(['Prompt', 'Framework', 'Exhibits', 'Recommendation']);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Speaking into a chat box (issue #272)
+// ---------------------------------------------------------------------------------------------------------------------------
+// jsdom has no recogniser of its own, so all of this runs against `fakeSpeech`. The real thing is used in a browser before release.
+
+/** The box as the two conversational stages render it, with a recogniser the test drives. */
+function box(over: { speech?: FakeSpeech | null; initial?: string; busy?: boolean } = {}) {
+  const sent: [string, boolean | undefined][] = [];
+  const drafted: [string, string][] = [];
+  const speech = over.speech === undefined ? fakeSpeech() : over.speech;
+  const view = render(
+    <ChatInput
+      draftKey="clarify"
+      initial={over.initial ?? ''}
+      label="Ask a clarifying question"
+      placeholder="What would you like to know?"
+      busy={over.busy ?? false}
+      onSend={(t, voice) => sent.push([t, voice])}
+      onDraft={(k, t) => {
+        drafted.push([k, t]);
+        return Promise.resolve();
+      }}
+      speech={speech}
+    />,
+  );
+  return { ...view, sent, drafted, speech: speech as FakeSpeech };
+}
+
+const micOn = () => screen.findByRole('button', { name: /turn the microphone on/ });
+const typing = () => screen.getByRole('textbox') as HTMLTextAreaElement;
+/** Lets the availability answer and anything else already queued settle. */
+const settle = () => act(async () => undefined);
+
+describe('speaking into a live case chat box', () => {
+  it('offers no microphone, and says nothing about one, where the browser has no on-device recognition', async () => {
+    box({ speech: null });
+    await settle();
+    expect(screen.queryByRole('button', { name: /microphone/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/language pack/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send/ })).toBeInTheDocument();
+  });
+
+  it('offers no microphone where recognition is unavailable here', async () => {
+    box({ speech: fakeSpeech({ availability: 'unavailable' }) });
+    await settle();
+    expect(screen.queryByRole('button', { name: /microphone/i })).not.toBeInTheDocument();
+  });
+
+  it('offers one where the pack is there, and where the browser only says it could be fetched', async () => {
+    box({ speech: fakeSpeech({ availability: 'available' }) });
+    expect(await micOn()).toBeInTheDocument();
+    cleanup();
+    box({ speech: fakeSpeech({ availability: 'downloadable' }) });
+    expect(await micOn()).toBeInTheDocument();
+  });
+
+  it('downloads nothing until the member presses for it', async () => {
+    const b = box();
+    await micOn();
+    expect(b.speech.installed).toBe(0);
+    expect(b.speech.started).toBe(0);
+    await userEvent.click(await micOn());
+    expect(b.speech.started).toBe(1);
+    expect(b.speech.installed).toBe(0); // a pack that is there needs no download, so nobody is asked to fetch one
+  });
+
+  it('puts the words in the box and never sends them', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('what is driving the drop'));
+    expect(typing()).toHaveValue('what is driving the drop');
+    expect(b.sent).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: /Send/ }));
+    expect(b.sent).toEqual([['what is driving the drop', true]]);
+  });
+
+  it('adds to what is in the box, and lets typing win over anything the recogniser says next', async () => {
+    const b = box({ initial: 'Is the drop' });
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('across every region'));
+    expect(typing()).toHaveValue('Is the drop across every region');
+    await userEvent.type(typing(), ' or just one');
+    act(() => b.speech.say('and since when'));
+    expect(typing()).toHaveValue('Is the drop across every region or just one and since when');
+  });
+
+  it('marks a message the member typed as typed, even with the microphone on', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    await userEvent.type(typing(), 'who are the competitors{Enter}');
+    expect(b.sent).toEqual([['who are the competitors', false]]);
+  });
+
+  it('shows what it is hearing without putting it in the box, and does not announce it', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.hear('what is driv'));
+    expect(typing()).toHaveValue('');
+    expect(screen.getByText('what is driv')).toHaveAttribute('aria-hidden');
+  });
+
+  it('says which state the button is in, and announces that it is listening', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    expect(screen.getByRole('status')).toHaveTextContent('Microphone on.');
+    const stop = screen.getByRole('button', { name: /the microphone is on/ });
+    await userEvent.click(stop);
+    expect(b.speech.stopped).toBe(1);
+    act(() => b.speech.end());
+    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(await micOn()).toBeInTheDocument();
+  });
+
+  it('keeps the last words when the member stops it', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('margins are thin'));
+    await userEvent.click(screen.getByRole('button', { name: /the microphone is on/ }));
+    act(() => b.speech.say('and falling'));
+    act(() => b.speech.end());
+    expect(typing()).toHaveValue('margins are thin and falling');
+  });
+
+  it('stops when nobody is looking at the tab', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(b.speech.stopped).toBe(1);
+    hidden.mockRestore();
+  });
+
+  it('stops itself after a long unbroken silence, and not during a thinking pause', async () => {
+    vi.useFakeTimers();
+    try {
+      const b = box();
+      await act(async () => undefined);
+      fireEvent.click(screen.getByRole('button', { name: /turn the microphone on/ }));
+      act(() => {
+        vi.advanceTimersByTime(SILENCE_MS - 1000);
+      });
+      expect(b.speech.stopped).toBe(0); // a long think is not a reason to stop listening
+      act(() => b.speech.hear('so if we'));
+      act(() => {
+        vi.advanceTimersByTime(SILENCE_MS - 1000);
+      });
+      expect(b.speech.stopped).toBe(0); // the clock starts again at every word
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(b.speech.stopped).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the tail of what was being said when the stage takes the box away', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('margins are thin'));
+    b.unmount();
+    expect(b.speech.stopped).toBe(1);
+    act(() => b.speech.say('and falling'));
+    await waitFor(() => expect(b.drafted.at(-1)).toEqual(['clarify', 'margins are thin and falling']));
+  });
+
+  it('cuts the recogniser off if no last words arrive after the box has gone', async () => {
+    vi.useFakeTimers();
+    try {
+      const b = box();
+      await act(async () => undefined);
+      fireEvent.click(screen.getByRole('button', { name: /turn the microphone on/ }));
+      b.unmount();
+      expect(b.speech.aborted).toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(TAIL_WAIT_MS);
+      });
+      expect(b.speech.aborted).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says one line when the microphone is blocked, and drops it when the member types', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.fail('blocked'));
+    expect(screen.getByText(DICTATION_COPY.blocked)).toBeInTheDocument();
+    expect(await micOn()).toBeInTheDocument();
+    await userEvent.type(typing(), 'I will type it');
+    expect(screen.queryByText(DICTATION_COPY.blocked)).not.toBeInTheDocument();
+    expect(typing()).toHaveValue('I will type it');
+  });
+
+  it('says one line when there is no microphone on the machine', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.fail('no-microphone'));
+    expect(screen.getByText(DICTATION_COPY.noMicrophone)).toBeInTheDocument();
+  });
+
+  it('keeps every word, and Send, when the recogniser stops on an error', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('the fixed costs are the issue'));
+    act(() => b.speech.fail('other'));
+    expect(screen.getByText(DICTATION_COPY.stopped)).toBeInTheDocument();
+    expect(typing()).toHaveValue('the fixed costs are the issue');
+    expect(screen.getByRole('button', { name: /Send/ })).toBeEnabled();
+  });
+
+  it('says nothing at all when it simply heard nothing', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.fail('quiet'));
+    expect(screen.queryByText(/microphone/i)).not.toBeInTheDocument();
+    expect(await micOn()).toBeInTheDocument();
+  });
+
+  it('asks for the one-time language pack when recognition cannot run without it, and never shows a raw error', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.fail('no-pack'));
+    expect(screen.getByText(DICTATION_COPY.pack)).toBeInTheDocument();
+    expect(screen.queryByText(DICTATION_COPY.stopped)).not.toBeInTheDocument();
+    expect(b.speech.installed).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: /Download it/ }));
+    expect(b.speech.installed).toBe(1);
+    expect(b.speech.started).toBe(2); // the pack is there, so it listens straight away
+    expect(screen.queryByText(DICTATION_COPY.pack)).not.toBeInTheDocument();
+  });
+
+  it('leaves the box as it was, with no microphone and nothing said, when the pack will not install', async () => {
+    for (const installs of [false, 'rejects'] as const) {
+      const b = box({ speech: fakeSpeech({ installs }) });
+      await userEvent.click(await micOn());
+      await userEvent.type(typing(), 'half a question');
+      act(() => b.speech.fail('no-pack'));
+      await userEvent.click(screen.getByRole('button', { name: /Download it/ }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: /microphone|Download it/i })).not.toBeInTheDocument());
+      expect(screen.queryByText(/language pack/i)).not.toBeInTheDocument();
+      expect(typing()).toHaveValue('half a question');
+      cleanup();
+    }
   });
 });

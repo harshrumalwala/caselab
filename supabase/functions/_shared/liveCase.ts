@@ -470,6 +470,8 @@ export interface Message {
   text: string;
   /** For an exhibit: its place in the plan's beats. */
   beat?: number;
+  /** The member spoke this one rather than typing it. Missing on everything typed, and on every message saved before speech existed. */
+  voice?: true;
 }
 
 export interface BeatRecord {
@@ -595,9 +597,9 @@ export function newSession(plan: CasePlan, now: number, promptText: string, mode
   return s;
 }
 
-function say(s: SessionState, at: number, text: string, kind: Message['kind'], beat?: number, from: Message['from'] = 'coach'): void {
+function say(s: SessionState, at: number, text: string, kind: Message['kind'], beat?: number, from: Message['from'] = 'coach', voice = false): void {
   const id = (s.messages[s.messages.length - 1]?.id ?? 0) + 1;
-  s.messages.push({ id, at, from, stage: s.stage, kind, text, ...(beat === undefined ? {} : { beat }) });
+  s.messages.push({ id, at, from, stage: s.stage, kind, text, ...(beat === undefined ? {} : { beat }), ...(voice ? { voice: true as const } : {}) });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1009,8 +1011,11 @@ export function endFrameworkStage(settled: SessionState, now: number): SessionSt
   return bump(s);
 }
 
-/** A chat message from the member: a clarifying question, their starting direction, or their reasoning on an exhibit. */
-export function userSays(settled: SessionState, text: string, now: number): ActionResult {
+/**
+ * A chat message from the member: a clarifying question, their starting direction, or their reasoning on an exhibit. `voice` records
+ * that they spoke it; it changes nothing else about the case, and nothing about the clock (issue #272).
+ */
+export function userSays(settled: SessionState, text: string, now: number, voice = false): ActionResult {
   if (settled.pausedAt != null) return refuse(PAUSED);
   const body = clip(text);
   if (!body) return refuse('Write something first.');
@@ -1034,7 +1039,7 @@ export function userSays(settled: SessionState, text: string, now: number): Acti
   } else {
     return refuse('There is nothing to answer right now.');
   }
-  say(s, now, body, 'text', undefined, 'user');
+  say(s, now, body, 'text', undefined, 'user', voice);
   return { ok: true, state: bump(s) };
 }
 

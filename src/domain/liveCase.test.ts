@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Feedback } from '../data/liveCase';
 import type { LiveCatalogCase } from '../data/liveCase';
-import { bucketLine, caseSteps, COACH_PARTNER, formatClock, groupLanes, handInLine, liveCaseToInput, searchCases, stageHeading, STEP_STATE_WORD } from './liveCase';
+import { appendSpoken, bucketLine, caseSteps, COACH_PARTNER, formatClock, groupLanes, handInLine, liveCaseToInput, MAX_BOX_CHARS, searchCases, stageHeading, STEP_STATE_WORD } from './liveCase';
 
 const SKILLS = ['behavioral1', 'behavioral2', 'prompt', 'framework', 'quant', 'exhibits', 'brainstorm', 'recommendation'] as const;
 const blank = () => Object.fromEntries(SKILLS.map((k) => [k, { rating: null, feedback: '', evidence: '' }])) as Feedback['skills'];
@@ -263,5 +263,28 @@ describe('the steps of the case, as the strip reads them', () => {
     expect(stageHeading({ stage: 'exhibits', exhibitsTotal: 2 })).toBe('Exhibits and discussion');
     expect(stageHeading({ stage: 'recommend_write', exhibitsTotal: 0 })).toBe('Recommendation: write');
     expect(steps({ stage: 'done' }).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done']);
+  });
+});
+
+describe('words added to a box by speaking', () => {
+  it('go on the end of what is there, with a space where one is needed', () => {
+    expect(appendSpoken('', 'who pays for the rooms')).toBe('who pays for the rooms');
+    expect(appendSpoken('Is the drop', 'across every region')).toBe('Is the drop across every region');
+    expect(appendSpoken('Is the drop ', 'across every region')).toBe('Is the drop across every region');
+    expect(appendSpoken('Is the drop\n', 'across every region')).toBe('Is the drop\nacross every region');
+    expect(appendSpoken('Is the drop', '  across every region  ')).toBe('Is the drop across every region');
+  });
+
+  it('never take anything away from what is already there', () => {
+    expect(appendSpoken('half a sentence', '')).toBe('half a sentence');
+    expect(appendSpoken('half a sentence', '   ')).toBe('half a sentence');
+    const typed = 'a'.repeat(MAX_BOX_CHARS);
+    expect(appendSpoken(typed, 'and this will not fit')).toBe(typed); // the box is full, and what was typed stays whole
+  });
+
+  it('stop at the length the box holds', () => {
+    const nearly = 'a'.repeat(MAX_BOX_CHARS - 5);
+    expect(appendSpoken(nearly, 'spoken words')).toHaveLength(MAX_BOX_CHARS);
+    expect(appendSpoken(nearly, 'spoken words').startsWith(nearly)).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { LiveView, Message } from '../../data/liveCase';
+import { fakeSpeech } from '../../test/fakeSpeech';
 import { LiveSessionScreen } from './LiveSession';
 import type { LiveSession } from './useLiveSession';
 
@@ -62,5 +63,46 @@ describe('the thanks for work handed in, on a thinking stage', () => {
     render(<LiveSessionScreen s={session()} view={view} />);
     expect(screen.queryByText(/Thanks, I have your/)).not.toBeInTheDocument();
     expect(screen.getByText('Think about your recommendation')).toBeInTheDocument();
+  });
+});
+
+/**
+ * The microphone belongs to the two parts of a case that are a conversation (issue #272). The framework, the brainstorm and the
+ * recommendation are written hand-ins, and so is "Where would you start?", which sits inside the framework writing stage where the
+ * draft drives the 30-second grace.
+ */
+describe('which boxes take a spoken answer', () => {
+  const screenWith = (over: Partial<LiveView>) => {
+    const speech = fakeSpeech({ availability: 'available' });
+    render(<LiveSessionScreen s={session()} view={liveView(over)} speech={speech} />);
+  };
+  const mic = () => screen.queryByRole('button', { name: /microphone/i });
+
+  it('puts one on the clarifying questions', async () => {
+    screenWith({ stage: 'prompt' });
+    expect(await screen.findByRole('button', { name: /turn the microphone on/ })).toBeInTheDocument();
+    expect(screen.getByLabelText('Ask a clarifying question')).toBeInTheDocument();
+  });
+
+  it('puts one on the exhibit discussion', async () => {
+    screenWith({ stage: 'exhibits', beatsShown: 1, beatsTotal: 3 });
+    expect(await screen.findByRole('button', { name: /turn the microphone on/ })).toBeInTheDocument();
+    expect(screen.getByLabelText('Your thinking')).toBeInTheDocument();
+  });
+
+  it('puts none on "Where would you start?", the framework, the brainstorm or the recommendation', async () => {
+    const boxes: [Partial<LiveView>, string][] = [
+      [{ stage: 'framework_write', frameworkPhase: 'direction' }, 'Where would you start?'],
+      [{ stage: 'framework_write', frameworkPhase: 'framework' }, 'Your framework'],
+      [{ stage: 'brainstorm_write' }, 'Your ideas'],
+      [{ stage: 'recommend_write' }, 'Your recommendation'],
+    ];
+    for (const [over, label] of boxes) {
+      screenWith(over);
+      await act(async () => undefined); // let any availability answer land
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+      expect(mic()).not.toBeInTheDocument();
+      cleanup();
+    }
   });
 });

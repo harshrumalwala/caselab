@@ -145,7 +145,7 @@ export function useLiveSession(repo: LiveCaseRepository) {
     start: (libraryId: string | null, mode: LiveMode = 'practice') => run(() => repo.start(libraryId, mode)),
     ready: () => run(() => repo.ready(need())),
     submit: (text: string) => run(() => repo.submit(need(), text)),
-    say: (text: string) => run(() => repo.say(need(), text), text),
+    say: (text: string, voice = false) => run(() => repo.say(need(), text, voice), text),
     next: () => run(() => repo.next(need())),
     pause: () => run(() => repo.pause(need())),
     unpause: () => run(() => repo.unpause(need())),

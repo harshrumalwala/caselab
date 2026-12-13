@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Check, Ellipsis, Send } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Check, Download, Ellipsis, Mic, MicOff, Send } from 'lucide-react';
 import type { DraftKey, LiveView, Message, PublicExhibit } from '../../data/liveCase';
+import type { SpeechApi } from '../../data/speech';
 import { LIVE_EXHIBIT_LIMITS, parseSolutionExhibit } from '../../domain/bookSolution';
-import { caseSteps, formatClock, stageHeading, STEP_STATE_WORD, type CaseStep } from '../../domain/liveCase';
+import { appendSpoken, caseSteps, formatClock, MAX_BOX_CHARS, stageHeading, STEP_STATE_WORD, type CaseStep } from '../../domain/liveCase';
 import { tableRepeatsChart } from '../../domain/liveExhibit';
 import { Button } from '../../components/ui/Button';
 import { ExhibitChart } from '../caselog/ExhibitChart';
 import { ExhibitNotWhole } from '../caselog/ExhibitNotWhole';
 import { BucketAvatar } from '../improvement/BucketAvatar';
+import { DICTATION_COPY, useDictation, type Dictation, type DictationStatus } from './useDictation';
 
 /** Saves what is typed a moment after typing stops, and once more when the box goes away, so a refresh or a timeout never loses a draft. */
 export function useAutosave(value: string, save: (text: string) => void, delayMs = 1000): void {
@@ -205,7 +207,13 @@ function Bubble({ mine, hint = false, children }: { mine: boolean; hint?: boolea
   );
 }
 
-/** One line to say something to Bucket. Enter sends; Shift+Enter starts a new line. */
+/**
+ * One line to say something to Bucket. Enter sends; Shift+Enter starts a new line.
+ *
+ * Given a `speech` of its own, the box also takes spoken words: they are added to the end of whatever is in it, and the member sends
+ * them exactly as they send what they type. A message with any spoken words in it is sent as one, which is what keeps the delivery
+ * strand on typed writing only (issue #272).
+ */
 export function ChatInput({
   draftKey,
   initial,
@@ -215,23 +223,52 @@ export function ChatInput({
   onSend,
   onDraft,
   extra,
+  speech,
 }: {
   draftKey: DraftKey;
   initial: string;
   label: string;
   placeholder: string;
   busy: boolean;
-  onSend: (text: string) => void;
-  onDraft: (key: DraftKey, text: string) => void;
+  onSend: (text: string, voice?: boolean) => void;
+  onDraft: (key: DraftKey, text: string) => void | Promise<unknown>;
   extra?: React.ReactNode;
+  /** On-device speech recognition for this box. Without it the box is a typing box and says nothing about speech. */
+  speech?: SpeechApi | null;
 }) {
   const [text, setText] = useState(initial);
-  useAutosave(text, (t) => onDraft(draftKey, t));
+  const latest = useRef(text);
+  latest.current = text;
+  /** Whether any of what is in the box right now was spoken. */
+  const spoken = useRef(false);
+  const draft = useRef(onDraft);
+  draft.current = onDraft;
+  // Draft saves go out one after another, so a last spoken word saved as the box goes away cannot be overtaken by the save before it.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const save = useCallback(
+    (t: string) => {
+      queue.current = queue.current.then(() => draft.current(draftKey, t)).catch(() => undefined);
+    },
+    [draftKey],
+  );
+  useAutosave(text, save);
+
+  const dictation = useDictation({
+    speech,
+    onText: (words) => {
+      spoken.current = true;
+      setText((prev) => appendSpoken(prev, words));
+    },
+    onTail: (words) => save(appendSpoken(latest.current, words)),
+  });
+
   const send = () => {
     const t = text.trim();
     if (!t || busy) return;
+    const voice = spoken.current;
+    spoken.current = false;
     setText('');
-    onSend(t);
+    onSend(t, voice);
   };
   return (
     <form
@@ -249,8 +286,11 @@ export function ChatInput({
         className="field min-h-24 resize-y"
         value={text}
         placeholder={placeholder}
-        maxLength={4000}
-        onChange={(e) => setText(e.target.value)}
+        maxLength={MAX_BOX_CHARS}
+        onChange={(e) => {
+          dictation.clearProblem();
+          setText(e.target.value);
+        }}
         onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -258,13 +298,42 @@ export function ChatInput({
           }
         }}
       />
+      {dictation.interim && (
+        <p className="text-xs italic text-muted" aria-hidden>
+          {dictation.interim}
+        </p>
+      )}
+      <p role="status" className="sr-only">
+        {dictation.status === 'listening' ? 'Microphone on.' : ''}
+      </p>
+      {dictation.status === 'needs-pack' && <p className="text-xs text-muted">{DICTATION_COPY.pack}</p>}
+      {dictation.problem && <p className="text-xs font-medium text-bad-text">{dictation.problem}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">{extra}</div>
-        <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
-          <Send className="size-4" /> Send
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {dictation.shown && <MicButton dictation={dictation} />}
+          <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
+            <Send className="size-4" /> Send
+          </Button>
+        </div>
       </div>
     </form>
+  );
+}
+
+/** The microphone beside Send: what pressing it does now, said in the button and in its accessible name. */
+function MicButton({ dictation }: { dictation: Dictation }) {
+  const look: Record<DictationStatus, { label: string; name: string; icon: typeof Mic; disabled?: boolean }> = {
+    off: { label: 'Speak', name: 'Speak: turn the microphone on', icon: Mic },
+    listening: { label: 'Stop', name: 'Stop: the microphone is on', icon: MicOff },
+    'needs-pack': { label: 'Download it', name: 'Download it: the one-time language pack', icon: Download },
+    installing: { label: 'Downloading', name: 'Downloading the language pack', icon: Download, disabled: true },
+  };
+  const { label, name, icon: Icon, disabled } = look[dictation.status];
+  return (
+    <Button variant={dictation.status === 'listening' ? 'primary' : 'secondary'} aria-label={name} disabled={disabled} onClick={dictation.press}>
+      <Icon className="size-4" aria-hidden /> {label}
+    </Button>
   );
 }
 
