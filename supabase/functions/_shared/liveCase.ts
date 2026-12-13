@@ -1232,6 +1232,99 @@ export function overallIsEarned(grounded: number, claimed: number): boolean {
   return claimed > 0 && grounded * 2 > claimed;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The member's own words behind a quote
+// ---------------------------------------------------------------------------------------------------------------------------
+// The model is asked for an exact quote and mostly gives one, but it is its own copy of the member's words: the first real run came
+// back with a `}` on the end of all four delivery dimension quotes (issue #259). Rather than trim a brace, the quote the member reads
+// is cut out of their own writing, so the model's punctuation, capitals and smart quotes cannot reach the screen at all.
+//
+// This lives beside `norm` and `overallIsEarned`, and for the same reason: both strands of the end-of-case feedback show the member a
+// quote of themselves, so there is one definition of what a grounded quote is and what is stored for it (issue #261 moved it here from
+// the delivery strand, which had it first and still re-exports it, unchanged).
+
+/** A quote under this many characters is not evidence of anything, and one over the cap is cut. Both unchanged since issue #257. */
+export const MIN_EVIDENCE = 6;
+export const MAX_EVIDENCE = 160;
+
+/** The characters `norm` keeps. Everything else is a gap between them. */
+const KEPT = /[a-z0-9%$.]/;
+
+/**
+ * One piece of the member's writing, normalised, with the raw span behind every character of it. `norm` collapses each run of
+ * characters it does not keep into one space, so a position in the normalised text is not a position in the raw text and no
+ * arithmetic recovers one: the map has to be built in the same pass that builds the text.
+ */
+export interface Indexed {
+  raw: string;
+  text: string;
+  /** For each character of `text`, where in `raw` it started, and where it ended. */
+  from: number[];
+  to: number[];
+}
+
+export function indexWriting(raw: string): Indexed {
+  const text: string[] = [];
+  const from: number[] = [];
+  const to: number[] = [];
+  let gap = false;
+  for (let i = 0; i < raw.length; i++) {
+    // Character by character, so the map stays aligned even where lowercasing one character gives more than one back.
+    for (const c of raw[i].toLowerCase()) {
+      if (!KEPT.test(c)) {
+        gap = true;
+        continue;
+      }
+      if (gap && text.length > 0) {
+        text.push(' ');
+        from.push(i);
+        to.push(i);
+      }
+      gap = false;
+      text.push(c);
+      from.push(i);
+      to.push(i + 1);
+    }
+  }
+  return { raw, text: text.join(''), from, to };
+}
+
+export function spanIn(evidence: string, pieces: readonly Indexed[]): string | null {
+  if (evidence.length < MIN_EVIDENCE) return null;
+  const needle = norm(evidence);
+  if (!needle) return null;
+  for (const piece of pieces) {
+    const at = piece.text.indexOf(needle);
+    if (at < 0) continue;
+    let end = piece.to[at + needle.length - 1];
+    // `norm` keeps neither mark, and one of the five surfaces is the member's own clarifying questions: a quote from it handed back
+    // without its question mark is not the thing they wrote. Two characters and no others, so nothing else can follow the span in.
+    while (end < piece.raw.length && (piece.raw[end] === '?' || piece.raw[end] === '!')) end++;
+    const span = piece.raw.slice(piece.from[at], end);
+    // Checked back against the real `norm` rather than trusted: if the map ever disagreed with it, the quote is dropped, never shown
+    // wrong. A trailing `?` or `!` normalises away, so the check reads the same either way.
+    if (norm(span) !== needle) continue;
+    // The span begins and ends on a character the member typed, never on whitespace, so only the cut can leave any dangling.
+    const cut = span.slice(0, MAX_EVIDENCE).trim();
+    if (cut) return cut;
+  }
+  return null;
+}
+
+/**
+ * The span of the member's own writing a quote stands on, or null when the quote is not theirs. The test is `norm`'s, unchanged:
+ * spacing, punctuation and capitals need not match. What comes back is the raw text, so what is stored is what they typed.
+ *
+ * The span runs from the first character `norm` keeps to the last, and then over any `?` or `!` the member wrote straight after it,
+ * so a quoted question keeps its question mark. A full stop is `norm`'s own, so a quoted sentence keeps that. Any other mark the
+ * model's quote ended on — a colon, a comma, a bracket — is not carried: the span ends on the last word of the quote.
+ *
+ * One piece at a time, never the pieces joined: a span running out of the end of one and into the start of the next would hand back
+ * as one quote two things written at different moments. What counts as a piece is the caller's: the delivery strand passes each part
+ * of the case separately, the correctness strand passes the whole record as one (see `parseFeedback`).
+ */
+export const groundedSpan = (evidence: string, pieces: readonly string[]): string | null => spanIn(evidence, pieces.map(indexWriting));
+
 /** The member's last message, which is the one a reply is answering. */
 export function lastMemberMessage(s: SessionState): string {
   for (let i = s.messages.length - 1; i >= 0; i--) if (s.messages[i].from === 'user') return s.messages[i].text;
