@@ -103,8 +103,11 @@ export function writingBySurface(state: SessionState): Record<DeliverySurface, s
   };
 }
 
-/** Everything the member wrote, as one text, for checking that a quote is really theirs. */
-export const memberWriting = (state: SessionState): string => Object.values(writingBySurface(state)).flat().join('\n');
+/** Everything the member wrote, piece by piece, in the order of the case: one piece is one thing they wrote at one moment. */
+export const writingPieces = (state: SessionState): string[] => Object.values(writingBySurface(state)).flat();
+
+/** Everything the member wrote, as one text. A quote the member reads is always a span of this, exactly as they typed it. */
+export const memberWriting = (state: SessionState): string => writingPieces(state).join('\n');
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The measured facts (code, never the model)
@@ -308,6 +311,88 @@ const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.repl
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const rating = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 5 ? v : null);
 
+/** A quote under this many characters is not evidence of anything, and one over the cap is cut. Both unchanged since issue #257. */
+const MIN_EVIDENCE = 6;
+const MAX_EVIDENCE = 160;
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The member's own words behind a quote
+// ---------------------------------------------------------------------------------------------------------------------------
+// The model is asked for an exact quote and mostly gives one, but it is its own copy of the member's words: the first real run came
+// back with a `}` on the end of all four dimension quotes (issue #259). Rather than trim a brace, the quote the member reads is cut
+// out of their own writing, so the model's punctuation, capitals and smart quotes cannot reach the screen at all.
+
+/** The characters `norm` keeps. Everything else is a gap between them. */
+const KEPT = /[a-z0-9%$.]/;
+
+/**
+ * One piece of the member's writing, normalised, with the raw span behind every character of it. `norm` collapses each run of
+ * characters it does not keep into one space, so a position in the normalised text is not a position in the raw text and no
+ * arithmetic recovers one: the map has to be built in the same pass that builds the text.
+ */
+export interface Indexed {
+  raw: string;
+  text: string;
+  /** For each character of `text`, where in `raw` it started, and where it ended. */
+  from: number[];
+  to: number[];
+}
+
+export function indexWriting(raw: string): Indexed {
+  const text: string[] = [];
+  const from: number[] = [];
+  const to: number[] = [];
+  let gap = false;
+  for (let i = 0; i < raw.length; i++) {
+    // Character by character, so the map stays aligned even where lowercasing one character gives more than one back.
+    for (const c of raw[i].toLowerCase()) {
+      if (!KEPT.test(c)) {
+        gap = true;
+        continue;
+      }
+      if (gap && text.length > 0) {
+        text.push(' ');
+        from.push(i);
+        to.push(i);
+      }
+      gap = false;
+      text.push(c);
+      from.push(i);
+      to.push(i + 1);
+    }
+  }
+  return { raw, text: text.join(''), from, to };
+}
+
+function spanIn(evidence: string, pieces: readonly Indexed[]): string | null {
+  if (evidence.length < MIN_EVIDENCE) return null;
+  const needle = norm(evidence);
+  if (!needle) return null;
+  for (const piece of pieces) {
+    const at = piece.text.indexOf(needle);
+    if (at < 0) continue;
+    const span = piece.raw.slice(piece.from[at], piece.to[at + needle.length - 1]);
+    // Checked back against the real `norm` rather than trusted: if the map ever disagreed with it, the quote is dropped, never shown wrong.
+    if (norm(span) !== needle) continue;
+    // The span begins and ends on a character `norm` keeps, so only the cut can leave whitespace dangling.
+    const cut = span.slice(0, MAX_EVIDENCE).trim();
+    if (cut) return cut;
+  }
+  return null;
+}
+
+/**
+ * The span of the member's own writing a quote stands on, or null when the quote is not theirs. The test is `norm`'s, unchanged:
+ * spacing, punctuation and capitals need not match. What comes back is the raw text, so what is stored is what they typed.
+ *
+ * The span runs from the first character `norm` keeps to the last, so a quote the model ended on a colon or a question mark ends on
+ * the word before it. A full stop is `norm`'s own, so a quoted sentence keeps it.
+ *
+ * One piece at a time, never the pieces joined: a span running out of the end of one and into the start of the next would hand back
+ * as one quote two things written at different moments.
+ */
+export const groundedSpan = (evidence: string, pieces: readonly string[]): string | null => spanIn(evidence, pieces.map(indexWriting));
+
 /**
  * The delivery rating, worked out here and never asked of the model: the rounded mean of the dimension ratings whose quote is really
  * in the member's writing. It is kept only when those grounded ratings are more than half of the ratings the model claimed —
@@ -331,8 +416,9 @@ export function parseDelivery(text: string, state: SessionState): Delivery | nul
     return null;
   }
   const o = obj(raw);
-  const theirs = norm(memberWriting(state));
-  const grounded = (evidence: string) => evidence.length >= 6 && theirs.includes(norm(evidence));
+  const theirs = writingPieces(state).map(indexWriting);
+  /** The member's own words behind a quote, or null when it is not theirs. Nothing of the model's copy is kept. */
+  const grounded = (evidence: string) => spanIn(evidence, theirs);
   const facts = new Map(deliveryFacts(state).map((f) => [f.surface, f]));
 
   const dimensions = blankDimensions();
@@ -344,12 +430,11 @@ export function parseDelivery(text: string, state: SessionState): Delivery | nul
     const key = DELIVERY_DIMENSIONS.find((d) => d === e.key);
     if (!key || seenDimension.has(key)) continue;
     seenDimension.add(key);
-    const evidence = str(e.evidence, 160);
-    const ok = grounded(evidence);
+    const quoted = grounded(str(e.evidence, MAX_EVIDENCE));
     const r = rating(e.rating);
     if (r !== null) claimed++;
-    if (ok && r !== null) kept.push(r);
-    dimensions[key] = { rating: ok ? r : null, evidence: ok ? evidence : '' };
+    if (quoted && r !== null) kept.push(r);
+    dimensions[key] = { rating: quoted ? r : null, evidence: quoted ?? '' };
   }
 
   const notes: DeliveryNote[] = [];
@@ -361,9 +446,9 @@ export function parseDelivery(text: string, state: SessionState): Delivery | nul
     const dimension = DELIVERY_DIMENSIONS.find((d) => d === n.dimension);
     if (!surface || !dimension || seenSurface.has(surface)) continue;
     if (!facts.get(surface)?.longEnough) continue;
-    const evidence = str(n.evidence, 160);
+    const evidence = grounded(str(n.evidence, MAX_EVIDENCE));
     const note = str(n.note, 400);
-    if (!note || !grounded(evidence)) continue;
+    if (!note || !evidence) continue;
     seenSurface.add(surface);
     notes.push({ surface, dimension, note, evidence });
   }
