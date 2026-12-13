@@ -701,12 +701,35 @@ export type TurnKind = 'clarify' | 'direction' | 'exhibit';
 /**
  * The line between data and the answer, in the words the model is given it in (DECISIONS.md, "The interview rubric"): inputs are given
  * on request, in full, at any stage; anything the student could work out from those inputs is theirs to produce.
+ *
+ * The pieces are named because the clarify turn is given a shorter version of two of them (issue #269): a clarifying answer hands over
+ * the figures and stops there, instead of asking the member what they would do with them. The whole thing, for the `direction` and
+ * `exhibit` turns of every mode, is word for word what it has always been — these constants are composed, never rewritten.
  */
-const NOT_THE_ANSWER =
-  ' One figure is never read out, wherever it is written down: the very thing they have been asked to work out. A table can print it as a row of its own (a "profit per customer" row while they are working out profit per customer); that row is an answer, however input-shaped it looks, so leave it out and read the inputs beside it. The test is always the same one: could they have produced this figure themselves from what they already hold? If they could, it is theirs to produce, whoever wrote it down — a figure is not data just because it is printed on your sheet, and the arithmetic having been done for you in the book does not make it yours to pass on. Never volunteer one either: not unasked, not before any exhibit is on the table, not tacked onto the inputs you have just read out ("...which comes to $40 million"), and not inside a refusal — handing them the subtotal, the per-unit figure or the middle step of the method while you say you cannot give them the total is handing them the answer. Give the figures it was worked out from, and ask what they would do with them.';
+const NEVER_THE_ANSWER_ITSELF =
+  ' One figure is never read out, wherever it is written down: the very thing they have been asked to work out. A table can print it as a row of its own (a "profit per customer" row while they are working out profit per customer); that row is an answer, however input-shaped it looks, so leave it out and read the inputs beside it. The test is always the same one: could they have produced this figure themselves from what they already hold? If they could, it is theirs to produce, whoever wrote it down — a figure is not data just because it is printed on your sheet, and the arithmetic having been done for you in the book does not make it yours to pass on. Never volunteer one either: not unasked, not before any exhibit is on the table, not tacked onto the inputs you have just read out ("...which comes to $40 million"), and not inside a refusal — handing them the subtotal, the per-unit figure or the middle step of the method while you say you cannot give them the total is handing them the answer. Give the figures it was worked out from';
+/** The tail of the refusal: what to do after handing the inputs back. Clause B of issue #269, and the one a clarifying answer drops. */
+const ASK_WHAT_THEY_WOULD_DO = ', and ask what they would do with them.';
+const NOT_THE_ANSWER = `${NEVER_THE_ANSWER_ITSELF}${ASK_WHAT_THEY_WOULD_DO}`;
+/** The same line for a clarifying answer: the figures still go over, and the reply ends there. */
+const NOT_THE_ANSWER_WITHOUT_A_QUESTION = `${NEVER_THE_ANSWER_ITSELF}.`;
+
 /** What to do when the student asks for a number: hand over the inputs, never the result. The same for every mode. */
-const DATA_REQUESTS =
-  ` If the student asks to see data or an exhibit, or for a number they need for their calculation, and it is in the case information, in the exhibit shown to them or in the data you hold for them (listed below), give it instead of answering with a question. Data you hold for them is read out in full, every figure, in plain spoken sentences exactly as written (as an interviewer reads a table aloud), and then you ask what they make of it or what they would calculate. Never say a result, a total, a ratio or what it means.${NOT_THE_ANSWER} Asking for the right data is part of doing the case well: give it without treating it as being stuck. Set data_request to true when their message asks you for something — data, an exhibit, a figure, a fact, or the answer itself — instead of working on the case; it costs them nothing either way. The case must keep moving: if the information really is not there, say so briefly and ask them to state an assumption and carry on. Give what you give in your own voice: state the fact or the figure itself and never where it is written ("the case says", "the exhibit states", "according to the prompt").`;
+const READ_THE_DATA_OUT =
+  ' If the student asks to see data or an exhibit, or for a number they need for their calculation, and it is in the case information, in the exhibit shown to them or in the data you hold for them (listed below), give it instead of answering with a question. Data you hold for them is read out in full, every figure, in plain spoken sentences exactly as written (as an interviewer reads a table aloud)';
+/** Clause A of issue #269: right on an exhibit or a direction turn, and dropped on the clarify turn, where it hands over a direction. */
+const AND_THEN_YOU_ASK = ', and then you ask what they make of it or what they would calculate';
+/** How the request is scored and what is said when the case does not hold it: the same on every turn of every mode. */
+const DATA_REQUESTS_REST =
+  ' Asking for the right data is part of doing the case well: give it without treating it as being stuck. Set data_request to true when their message asks you for something — data, an exhibit, a figure, a fact, or the answer itself — instead of working on the case; it costs them nothing either way. The case must keep moving: if the information really is not there, say so briefly and ask them to state an assumption and carry on. Give what you give in your own voice: state the fact or the figure itself and never where it is written ("the case says", "the exhibit states", "according to the prompt").';
+/** The data rules, built from the pieces above: what to do after reading the figures out, and how much of the result is held back. */
+const dataRequests = (andThenYouAsk: string, holdTheResult: string): string =>
+  `${READ_THE_DATA_OUT}${andThenYouAsk}.${holdTheResult}${DATA_REQUESTS_REST}`;
+const HOLD_THE_RESULT = ` Never say a result, a total, a ratio or what it means.${NOT_THE_ANSWER}`;
+const HOLD_THE_RESULT_WITHOUT_A_QUESTION = ` Never say a result, a total, a ratio or what it means.${NOT_THE_ANSWER_WITHOUT_A_QUESTION}`;
+const DATA_REQUESTS = dataRequests(AND_THEN_YOU_ASK, HOLD_THE_RESULT);
+/** The clarify turn's own version: neither clause A nor clause B, and every other sentence untouched (issue #269). */
+const CLARIFY_DATA_REQUESTS = dataRequests('', HOLD_THE_RESULT_WITHOUT_A_QUESTION);
 
 /**
  * What counts as a step forward, said the same way in every mode (issue #130). The engine holds the score to this in code as well
@@ -715,10 +738,12 @@ const DATA_REQUESTS =
 const PROGRESS_TEST =
   ' "progress" means the message does at least one of these: it names a comparison or a driver, it states or works with a figure, it says what this part means for the client, or it says the next thing they would do. A message that does none of them — a restatement of what is in front of them, a feeling about it, or saying they do not know what to do with it — is "stuck" or "unclear" however reasonable it sounds, and a message that says plainly they are stuck is "stuck".';
 
+/** The clarify turn's own rules, shared by every mode: the data rules are the one part of it that differs (issue #269). */
+const CLARIFY_RULES =
+  'The student asked a clarifying question. Answer it using only the case information, briefly, giving every figure, name and detail exactly as written there (do not round, summarise, generalise or add anything), and only what the question asks for. If it is too vague, ask them to be specific. Do not hint at the framework. After about four questions you may say they can take their framework time when ready. Set assessment to "progress", beat_complete and direction_clear to false.';
+
 const DIRECTIVES: Record<TurnKind, string> = {
-  clarify:
-    'The student asked a clarifying question. Answer it using only the case information, briefly, giving every figure, name and detail exactly as written there (do not round, summarise, generalise or add anything), and only what the question asks for. If it is too vague, ask them to be specific. Do not hint at the framework. After about four questions you may say they can take their framework time when ready. Set assessment to "progress", beat_complete and direction_clear to false.' +
-    DATA_REQUESTS,
+  clarify: CLARIFY_RULES + CLARIFY_DATA_REQUESTS,
   direction:
     'The student has handed in a framework (you will not see it) and has now said where they would start. Reply in one or two sentences: acknowledge their starting point, and say you will show them some data. If their direction is unclear or off-track, instead ask ONE focused follow-up question about where they would start. Do not teach, rewrite or praise at length. Set direction_clear to true when their starting direction is clear enough to move on.' +
     DATA_REQUESTS,
@@ -783,14 +808,15 @@ const INTERVIEW_HELP: Record<NudgeLevel, string> = {
 
 // A learning case teaches as it goes, so its replies are a little longer and say why. Same rules for facts: only what the case holds, and the inputs of a calculation, never the student's own work done for them.
 // Learning is the one mode where a figure they are there to work out may be said at all, and then only once they have tried.
-const LEARNING_DATA_REQUESTS = DATA_REQUESTS.replace(
-  `Never say a result, a total, a ratio or what it means.${NOT_THE_ANSWER}`,
-  'Do not do the calculation for them: what the data means, and any figure they are there to work out, is for after they have tried.',
-);
+const LEARNING_HOLD_THE_RESULT =
+  ' Do not do the calculation for them: what the data means, and any figure they are there to work out, is for after they have tried.';
+const LEARNING_DATA_REQUESTS = dataRequests(AND_THEN_YOU_ASK, LEARNING_HOLD_THE_RESULT);
+/** Learning's clarify turn: its own data rules, and the same stop at the answer as every other mode (issue #269). */
+const LEARNING_CLARIFY_DATA_REQUESTS = dataRequests('', LEARNING_HOLD_THE_RESULT);
 
 const LEARNING_DIRECTIVES: Record<TurnKind, string> = {
   ...DIRECTIVES,
-  clarify: `${DIRECTIVES.clarify.replace(DATA_REQUESTS, LEARNING_DATA_REQUESTS)} If it was a good question to ask, you may add one short sentence on why interviewers like it.`,
+  clarify: `${CLARIFY_RULES}${LEARNING_CLARIFY_DATA_REQUESTS} If it was a good question to ask, you may add one short sentence on why interviewers like it.`,
   direction:
     'The student has handed in a framework (you will not see it) and has now said where they would start. In two to four short sentences: say what is good about starting there, explain briefly why a starting point like that matters in a real case (a good start tests the biggest driver of the problem first), and say you will show them some data. If their direction is unclear, instead ask ONE focused follow-up question about where they would start. Set direction_clear to true when their starting direction is clear enough to move on.' +
     LEARNING_DATA_REQUESTS,
@@ -1143,6 +1169,73 @@ export const SHOW_DATA = 'Understood. Let us look at some data.';
 /** The same stand-in for a case that hands over no exhibit: the work starts, and nothing is promised that will not come (issue #193). */
 export const START_WORKING = 'Understood. Let us start working through it.';
 
+// --- A clarifying answer stops at the answer (issue #269) --------------------------------------------------------------------
+// This is deliberately NOT part of the interview register above, and must not be folded into it. `withoutVerdicts`,
+// `gradesTheirReading` and `OVER_TO_YOU` run on the `exhibit` and `direction` turns of an interview, where the member already has the
+// thing to work on and a question hands the work back to them. This runs on the `clarify` turn in every mode, where nothing has been
+// handed over yet, so a question hands them a direction they had not chosen ("Where would you start in looking at profitability?").
+// Opposite problems, opposite answers: one keeps a question, this one removes it.
+
+/** A question about their own question: which of several things they are asking about, or what they meant by it. */
+const WHAT_THEY_MEANT = /\byou mean\b|\b(?:are|were) you asking\b|\byou(?:'|\u2019)re asking\b|\bbe (?:more )?specific\b/i;
+/** The case does not hold it, so the directive asks them to state an assumption and carry on. */
+const WHAT_TO_ASSUME = /\bassum(?:e|ption)s?\b/i;
+/** Running the case rather than its content: whether they want their framework time now. */
+const THE_STAGE = /\bframework time\b|\b(?:to|for) (?:your|the) framework\b/i;
+
+/**
+ * A question the clarify directive itself asks for, and the only kind that survives: about their question (what they meant, or what
+ * to assume for something the case cannot answer) or about running the case (framework time). A question asking them for a judgement
+ * about the case's content — what matters, what it means, what is driving it, what they would calculate, where they would start —
+ * is not on the list. The list is the whole test, so a shape nobody anticipated is removed rather than kept.
+ */
+function aQuestionTheyAskedFor(sentence: string): boolean {
+  return WHAT_THEY_MEANT.test(sentence) || WHAT_TO_ASSUME.test(sentence) || THE_STAGE.test(sentence);
+}
+
+const endsWithAQuestion = (sentence: string): boolean => sentence.trimEnd().endsWith('?');
+/** The weld between an answer and a question stuck on the end of it: the split `questionIn` makes, used here to keep the other half. */
+const WELD = /\s*(?:[\u2014\u2013:;]|,(?=\s+(?:so|and|but|now)\b))\s*/gi;
+/** Opening the way a question opens, so a question with a comma in it ("Which of those matters most, and why?") is not half kept. */
+const OPENS_A_QUESTION = /^(?:what|which|where|how|why|who|whom|when|would|will|do|does|did|can|could|shall|should|may|might)\b/i;
+
+/** The answer half of "It is 31% — where would you start?", or '' when the sentence is a question and nothing else. */
+function answerIn(sentence: string): string {
+  WELD.lastIndex = 0;
+  let last: RegExpExecArray | null = null;
+  for (let m = WELD.exec(sentence); m; m = WELD.exec(sentence)) last = m;
+  if (!last) return '';
+  const answer = sentence.slice(0, last.index).trim();
+  if (!answer || OPENS_A_QUESTION.test(answer)) return '';
+  return /[.!?]$/.test(answer) ? answer : `${answer}.`;
+}
+
+/**
+ * The same reply with the question it hands them taken off the end: the last sentence when it is a question of its own, any run of
+ * question sentences before it, and the question welded onto the end of a last sentence that also answers. Nothing that is not a
+ * question is touched, and a reply the rule would empty is returned as it came — an emptied clarify reply falls through to
+ * `FALLBACK`, which is itself a question of this shape, so the member would get the thing this removes instead of their answer.
+ */
+export function withoutADirectingQuestion(message: string): string {
+  const all = sentencesOf(message);
+  const kept = [...all];
+  let cut = false;
+  while (kept.length) {
+    const last = kept[kept.length - 1];
+    if (!endsWithAQuestion(last) || aQuestionTheyAskedFor(last)) break;
+    kept.pop();
+    cut = true;
+    const answer = answerIn(last);
+    if (answer) {
+      kept.push(answer);
+      break;
+    }
+  }
+  if (!cut) return message;
+  const out = kept.join(' ').trim();
+  return out || message;
+}
+
 export function parseTurn(
   text: string,
   privateText: readonly string[],
@@ -1177,6 +1270,9 @@ export function parseTurn(
   const moving = rung === 'advance' && !beatComplete && !dataRequest && gettingNowhere(assessment, opts.partialRun ?? 0);
   const voiced = interviewerVoice(message);
   let said = moving ? movingOnOnly(voiced, privateText) : voiced;
+  // A clarifying answer stops at the answer, in every mode (issue #269): what they ask next, and where they start, are theirs to
+  // choose. Only the question the reply hands them goes; nothing it says is touched, and a verdict inside it is still left alone.
+  if (opts.kind === 'clarify') said = withoutADirectingQuestion(said);
   // An interview says nothing about whether they are right, on the turns where they are working something out. A clarifying question
   // and a request for data are answered the same way in every mode, so neither is touched here.
   if (opts.mode === 'interview' && (opts.kind === 'exhibit' || opts.kind === 'direction')) {

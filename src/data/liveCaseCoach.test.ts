@@ -14,6 +14,7 @@ import {
   saysMovingOn,
   sharesSubstance,
   statesHeldResult,
+  withoutADirectingQuestion,
   withoutSourceNarration,
   FALLBACK,
   LEAD_FALLBACK,
@@ -1624,6 +1625,152 @@ describe('an interview does not tell them whether they are right (issue #130)', 
     }
     expect(w.db.get(id)!.state.beats[0].asked).toBe(0);
     expect(w.db.get(id)!.state.beats[0].hints).toBe(0);
+  });
+});
+
+describe('a clarifying answer stops at the answer (issue #269)', () => {
+  // The questions are Bucket's own, quoted in the issue; every answer in front of one is invented for the test.
+  const ANSWER = 'The company sells two product lines and leases a third.';
+  const strip = (message: string): string => withoutADirectingQuestion(message);
+  const clarify = (message: string, mode: 'practice' | 'interview' | 'learning' = 'practice'): string =>
+    parseTurn(JSON.stringify(turn(message, { assessment: 'progress' })), [], FALLBACK, 700, 'none', [], { mode, kind: 'clarify' })!.message;
+
+  it('takes off the question that hands them a direction', () => {
+    for (const question of [
+      'Which of those lines do you think matters most for the profitability question, and why?',
+      'Where would you start?',
+      'What do you make of that?',
+      'What would you calculate first?',
+      'What do you think is driving that?',
+      'How would you approach it?',
+      'Which of those would you look at first?',
+      'What would you do with that?',
+    ]) {
+      expect(strip(`${ANSWER} ${question}`), question).toBe(ANSWER);
+    }
+  });
+
+  it('keeps the three questions the directive itself asks for', () => {
+    for (const question of [
+      // Their question, not the case's content: which of several things they mean.
+      'Which of the three product lines are you asking about?',
+      'Could you be more specific about which market you mean?',
+      // Something the case does not hold, so they say what to assume and the case carries on.
+      'What would you like to assume for it?',
+      'What assumption would you like to make?',
+      // Running the case.
+      'Would you like to take your framework time now?',
+      'Shall we move to your framework?',
+    ]) {
+      expect(strip(`${ANSWER} ${question}`), question).toBe(`${ANSWER} ${question}`);
+    }
+  });
+
+  it('keeps the answer when the question is welded onto the end of it', () => {
+    for (const weld of ['\u2014 where would you start?', '\u2013 where would you start?', ': where would you start?', '; where would you start?', ', so where would you start?', ', and where would you start?']) {
+      expect(strip(`Off-peak occupancy is 31% ${weld}`), weld).toBe('Off-peak occupancy is 31%.');
+    }
+    // ...and the welded question is kept whole when it is one of the three (the answer half is not an answer at all here).
+    expect(strip('That is not in the case \u2014 what would you like to assume for it?')).toBe('That is not in the case \u2014 what would you like to assume for it?');
+    // A question with a comma in it is a question, not an answer with a question welded on.
+    expect(strip(`${ANSWER} Which of those matters most, and why?`)).toBe(ANSWER);
+  });
+
+  it('takes off a run of questions at the end, and stops at the answer', () => {
+    expect(strip(`${ANSWER} What do you make of that? Where would you start?`)).toBe(ANSWER);
+    expect(strip(`${ANSWER} Occupancy is 31% in the off-peak months. What would you calculate first? What do you think is driving it?`)).toBe(
+      `${ANSWER} Occupancy is 31% in the off-peak months.`,
+    );
+  });
+
+  it('touches nothing that is not a question', () => {
+    const facts = 'The army pays a fixed per diem per soldier. Off-peak occupancy is 31% and peak occupancy is 95%. The base houses 20,000 soldiers.';
+    expect(strip(facts)).toBe(facts);
+    expect(clarify(facts)).toBe(facts);
+    // A question in the middle of a reply, with an answer after it, is left where it is: the defect is a question on the end.
+    const middle = 'Which market do you mean? The northern one runs at 31% occupancy.';
+    expect(strip(middle)).toBe(middle);
+  });
+
+  it('never empties the reply: a question and nothing else is left alone', () => {
+    // Stripping to nothing would fall through to FALLBACK, which is the very shape this removes.
+    expect(strip('Where would you start?')).toBe('Where would you start?');
+    expect(clarify('Where would you start?')).toBe('Where would you start?');
+    expect(clarify('Where would you start?')).not.toBe(FALLBACK);
+    expect(FALLBACK).toMatch(/\?$/); // why the guard exists
+  });
+
+  it("stops at the answer in all three modes, on the owner's own two replies", () => {
+    const first = `${ANSWER} Which of those lines do you think matters most for the profitability question, and why?`;
+    const second = 'The client wants to double profit within two years. Where would you start in looking at profitability?';
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      expect(clarify(first, mode), mode).toBe(ANSWER);
+      expect(clarify(second, mode), mode).toBe('The client wants to double profit within two years.');
+    }
+  });
+
+  it('leaves the exhibit and direction turns exactly as they were', () => {
+    const asked = 'Occupancy is 31% in the off-peak months. What do you make of that?';
+    const read = (kind: 'exhibit' | 'direction', mode: 'practice' | 'interview' | 'learning') =>
+      parseTurn(JSON.stringify(turn(asked, { assessment: 'progress' })), [], FALLBACK, 700, 'none', [], { mode, kind })!.message;
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      expect(read('exhibit', mode), mode).toBe(asked);
+      expect(read('direction', mode), mode).toBe(asked);
+    }
+    // The question an interview hands back at the rung that gives nothing is untouched by this (issues #130 and #165).
+    const verdict = JSON.stringify(turn('Good instinct, that is exactly the right read.', { assessment: 'progress' }));
+    expect(parseTurn(verdict, [], FALLBACK, 700, 'none', [], { mode: 'interview', kind: 'exhibit' })!.message).toBe(OVER_TO_YOU);
+    expect(OVER_TO_YOU).toMatch(/\?$/);
+  });
+
+  // The two clauses the clarify directive no longer carries, and what it still carries beside them.
+  const CLAUSE_A = ', and then you ask what they make of it or what they would calculate';
+  const CLAUSE_B = 'and ask what they would do with them';
+  const READS_IT_OUT = 'read out in full, every figure, in plain spoken sentences exactly as written (as an interviewer reads a table aloud)';
+  const AN_ASSUMPTION = 'if the information really is not there, say so briefly and ask them to state an assumption and carry on';
+
+  /** The directive each turn kind is really sent in one mode: the clarify turn, then the direction turn, then an exhibit turn. */
+  async function directivesIn(mode: 'practice' | 'interview' | 'learning', userId: string): Promise<Record<string, string>> {
+    const id = view(await call({ type: 'start', libraryId: LIB, mode }, userId)).sessionId;
+    w.script.reply = () => turn('The army pays a fixed per diem.', { assessment: 'progress' });
+    await call({ type: 'say', sessionId: id, text: 'Who pays for the rooms?' }, userId);
+    await call({ type: 'ready', sessionId: id }, userId);
+    await call({ type: 'ready', sessionId: id }, userId);
+    await call({ type: 'submit', sessionId: id, text: 'Demand, supply, cost' }, userId);
+    w.script.reply = () => turn('Good start, let us look at the data.', { direction_clear: true, assessment: 'progress' });
+    await call({ type: 'say', sessionId: id, text: 'I would start with demand' }, userId);
+    w.script.reply = () => turn('Keep going.', { assessment: 'progress' });
+    await call({ type: 'say', sessionId: id, text: 'Off-peak looks weak against peak' }, userId);
+    const sent = (kind: string) => lastAsked(kind).messages.at(-1)!.content;
+    return { clarify: sent('clarify'), direction: sent('direction'), exhibit: sent('exhibit') };
+  }
+
+  it('says it in the directive too, in every mode, and only on the clarify turn', async () => {
+    for (const [mode, userId] of [['practice', ME], ['interview', 'user-two'], ['learning', 'user-three']] as const) {
+      const told = await directivesIn(mode, userId);
+      // Neither clause reaches the clarify turn...
+      expect(told.clarify, mode).not.toContain(CLAUSE_A);
+      expect(told.clarify, mode).not.toContain(CLAUSE_B);
+      // ...and nothing else about a data request on that turn changed.
+      expect(told.clarify, mode).toContain(READS_IT_OUT);
+      expect(told.clarify, mode).toContain(AN_ASSUMPTION);
+      expect(told.clarify, mode).toContain('If it is too vague, ask them to be specific.');
+      expect(told.clarify, mode).toContain('Do not hint at the framework.');
+      // The direction and the exhibit turns keep both clauses, word for word. Learning has never carried clause B: its data rules
+      // drop the whole of the "never the answer" block, so it is the one mode where only clause A is there to find.
+      for (const kind of ['direction', 'exhibit'] as const) {
+        expect(told[kind], `${mode}/${kind}`).toContain(CLAUSE_A);
+        expect(told[kind].includes(CLAUSE_B), `${mode}/${kind}`).toBe(mode !== 'learning');
+      }
+      if (mode === 'learning') {
+        // The trap this guards: learning's clarify directive used to be built by a string replace off the practice one.
+        expect(told.clarify).toContain('Do not do the calculation for them');
+        expect(told.clarify).toContain('why interviewers like it');
+      } else {
+        expect(told.clarify, mode).toContain('Give the figures it was worked out from.');
+        expect(told.clarify, mode).not.toContain('Do not do the calculation for them');
+      }
+    }
   });
 });
 
