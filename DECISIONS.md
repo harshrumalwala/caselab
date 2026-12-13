@@ -1608,3 +1608,84 @@ read as saying one did. That question is #267.
 **One refinement to the run-2 finding, for exactness.** The output-token counts show the model wrote *substantially* fewer notes, which
 is enough to rule out "the gate ate them all". They cannot strictly exclude that it wrote one or two and #264 took those. **Dominant
 cause, not sole cause.**
+
+## A clarifying answer stops at the answer (issue #269, PR #270, 2026-12-13)
+
+**What the owner saw.** In the `prompt` stage of a real interview-mode case, Bucket answered a clarifying question and then appended a
+question of its own, twice in a row: "Which of those lines do you think matters most for the profitability question, and why?" and
+"Where would you start in looking at profitability?" The owner's words: *"we don't want clarifying answers having questions as that's
+leading candidate to ask certain things."* The first plants an axis; the second hands over the opening move of a structure the member
+has not written yet. The screen on which it happened tells them "Ask your clarifying questions when you are ready (three or four is
+plenty), then choose 'Ready for framework'", so the member is supposed to decide what to ask and then decide where to start.
+
+**The root cause was a contradiction, not an unclear instruction.** `DIRECTIVES.clarify` forbids this in its own sentences — answer
+"only what the question asks for", "Do not hint at the framework" — and then instructed it **twice** in the `DATA_REQUESTS` block
+appended to it: clause A, ", and then you ask what they make of it or what they would calculate", and clause B, the tail of
+`NOT_THE_ANSWER`, "and ask what they would do with them". Clause B is the one that fires at the "I cannot give you that" moment, which
+is the moment a member hits most often while asking clarifying questions. The model was obeying a contradiction rather than ignoring an
+instruction. **Both clauses now go on the clarify path only**; both stay word for word on the `direction` and `exhibit` turns, where
+they are right. Learning never carried clause B — its data rules drop the whole of `NOT_THE_ANSWER` — so the edit is asymmetric by
+nature and not by oversight.
+
+**A filter ships with the wording, as this project always does.** A prompt is a request and not a guarantee; that is why
+`withoutVerdicts` and `interviewerVoice` exist. `withoutADirectingQuestion` removes a trailing question from a clarify reply in every
+mode, as an **allow-list**: a trailing question survives only if it is one the directive itself asks for, so a shape nobody anticipated
+is removed rather than kept.
+
+**It is a backstop now, not the primary fix, and that is the point.** With both clauses gone the directive is self-consistent, so for
+anything to reach a member the model has to disobey an instruction that no longer argues with itself. That is a much smaller target
+than it was before the wording changed, when the prompt was actively asking for the behaviour.
+
+**This is deliberately not the interview register, and must not be folded into it.** `OVER_TO_YOU` ("Okay, stay with it — what do you
+make of this part, and what would you do next?") exists for the **exhibits** stage at the first hint rung, where an interview gives
+nothing and "nothing" still has to be something on screen (issues #130 and #165). The two moments are opposites: at an exhibit the
+member already has the thing to work on and the question hands the work *back* to them; at the clarifying stage nothing has been handed
+over, so a question hands them *a direction they had not chosen*. One refuses to do their thinking; the other was doing it for them. A
+comment in the code says so at the head of the new section.
+
+**The #185 ruling stands untouched.** A verdict or a word of praise inside a clarifying answer is still not stripped, because the
+verdict patterns can damage a factual answer and an emptied clarify reply falls through to `FALLBACK`. The new filter reads only for a
+trailing question mark and never removes a sentence carrying a fact, so the two rulings do not collide. The test that pins #185
+(`src/data/liveCaseCoach.test.ts`, the clarify exemption) is unchanged and still passes.
+
+**All three modes, and the reason is not warmth.** This is about who chooses the candidate's direction. Practice stays encouraging and
+learning stays teaching — learning's clarify reply keeps its sentence on why interviewers like a question, and praise stays exempt
+everywhere — but the appended *question* goes in all three, because the framework the member writes next is the thing they are there to
+practise, and in learning they have not tried anything yet, so teaching has nothing to attach to at that moment. The code already
+treated this path as mode-independent (`DIRECTIVES.clarify` is shared, and the comment above `INTERVIEW_DIRECTIVES` says a clarifying
+question "is answered the same way in every mode"); keeping the nudge anywhere would have made it mode-dependent for the first time to
+buy a steer nobody asked for.
+
+**The accepted gap, stated as the exact strings it was measured with.** Run against the merged code at `a8e8e22`:
+
+| Reply ending | Result |
+|---|---|
+| "…Which of those lines do you think matters most…?" (the owner's first) | **stripped** |
+| "…Where would you start in looking at profitability?" (the owner's second) | **stripped** |
+| "Which of the three lines are you asking about?" | kept |
+| "That is not in the case. What would you like to assume?" | kept |
+| "Would you like to take your framework time now?" | kept |
+| "What would you assume is driving the decline?" | **kept — this is the gap** |
+| "What assumptions would you make about the product mix?" | **kept — this is the gap** |
+
+`WHAT_TO_ASSUME` is `/\bassum(?:e|ption)s?\b/i`, so *any* trailing question containing the word survives, including a leading one.
+**The gap is written out as those two sentences on purpose**: described as "questions containing 'assume' survive", a later reader tests
+it with the legitimate "What would you like to assume?", sees it correctly kept, and concludes there is no gap. This chain has already
+produced five findings of that shape and does not need a sixth.
+
+**Why it was not tightened.** Narrowing the pattern — for example requiring a "not held" statement nearby — risks dropping the genuine
+"state an assumption and carry on" reply, which the directive explicitly asks for and which fires exactly when the case cannot answer
+the member. Losing that is worse than keeping a rare leading question, and with the directive now self-consistent the rare case is
+rarer still. **No follow-up issue was filed**, deliberately: this is a documented limit of a backstop, not debt.
+
+**Shipped and verified.** PR #270 merged on green CI as `a8e8e22`, and `npx supabase functions deploy live-case` run the same day. The
+deploy was verified the way this project verifies deploys: the deployed source was downloaded (`npx supabase functions download
+live-case --use-api`, into a scratch folder rather than over the repo) and diffed against the merged commit with line endings
+normalised — **zero differing lines** on `index.ts`, `_shared/liveCase.ts`, `_shared/liveCaseCoach.ts` and `_shared/liveDelivery.ts`.
+**Unverified against a real model**: nobody has run a live case since, and a session already running keeps the plan it started with, so
+a check needs a new case.
+
+**One operational note, the same one ROADMAP already carries for `db push`.** `npx supabase functions deploy` now refuses from an agent
+session with `HostedMutationConsentRequiredError` — it cannot show a confirmation prompt — and asks to be re-run with `--yes`. The flag
+is how **one** already-approved run is expressed, never part of the command: the PM agent's standing grant of 2026-11-15 covers
+deploying an edge function, and nothing about this reasoning carries to `db push`, which needs the owner every time.
