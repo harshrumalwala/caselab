@@ -1,9 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CaseInfo, Feedback, LiveAction, LiveResponse, LiveView, PublicExhibit } from '../../supabase/functions/_shared/liveCaseCoach';
 import type { DraftKey, LiveMode, Message, Stage } from '../../supabase/functions/_shared/liveCase';
+// Types only: the delivery module holds the prompts for the second feedback call, and none of that ships with the app.
+import type { Delivery, DeliveryDimension, DeliveryNote, DeliverySurface } from '../../supabase/functions/_shared/liveDelivery';
 import { DataError } from './errors';
 
-export type { CaseInfo, DraftKey, Feedback, LiveMode, LiveView, Message, PublicExhibit, Stage };
+export type { CaseInfo, Delivery, DeliveryDimension, DeliveryNote, DeliverySurface, DraftKey, Feedback, LiveMode, LiveView, Message, PublicExhibit, Stage };
 
 /** A casebook case that can be practised live. Names only: nothing about the case. */
 export interface LiveCatalogCase {

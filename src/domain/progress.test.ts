@@ -47,6 +47,15 @@ describe('what one case earns', () => {
     expect(caseXp(makeCase({ overallFeedback: '   ', concepts: '  ' }))).toBe(20);
   });
 
+  it('pays nothing for the live case\u2019s delivery rating, which is not one of the eight (issue #257)', () => {
+    const bare = makeCase();
+    bare.skills.delivery = { rating: 5, feedback: 'You led with the answer every time.' };
+    expect(caseXp(bare)).toBe(XP_RULES.logged); // no rating of a skill, and no feedback on one
+    const written = full();
+    written.skills.delivery = { rating: 5, feedback: 'You led with the answer every time.' };
+    expect(caseXp(written)).toBe(caseXp(full()));
+  });
+
   it('pays a fully written-up case about three times a bare one, and no more than 59', () => {
     expect(caseXp(full())).toBe(20 + 5 + 16 + 5 + 5 + 5 + 3);
     expect(caseXp(full())).toBeGreaterThanOrEqual(2.9 * caseXp(makeCase()));

@@ -33,6 +33,7 @@ import { useUI } from '../../state/ui';
 import { WarmupLink } from '../warmup/WarmupLink';
 import { CoachCard } from './CoachCard';
 import { LogViewTabs } from '../caselog/LogViewTabs';
+import { DeliveryCard } from './DeliveryCard';
 import { LiveCaseCard } from './LiveCaseCard';
 import { WeeklyPlanCard } from './WeeklyPlanCard';
 
@@ -198,6 +199,9 @@ export function ImprovementAreas() {
 
       {/* ---- Practise a whole case with Bucket ---------------------------------------- */}
       <LiveCaseCard />
+
+      {/* ---- How you came across in the live cases you have done ----------------------- */}
+      <DeliveryCard />
 
       {/* ---- The coach's read of the feedback you wrote -------------------------------- */}
       {total > 0 && <CoachCard />}

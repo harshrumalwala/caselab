@@ -6,6 +6,19 @@ export interface SkillEntry {
   feedback: string;
 }
 
+/**
+ * The key the live case's delivery rating is kept under in `cases.skills`. It is not a skill of the MCG log and never appears in the
+ * log's own eight: the column exists so that a new kind of rating needs no migration (`20261019120000_create_caselab_schema.sql`),
+ * and the database's projections publish the eight by name, so nothing here reaches another member.
+ */
+export const DELIVERY_SKILL_KEY = 'delivery';
+
+/**
+ * A case's ratings: the MCG log's eight, and anything else the column carries. Code that means "the skills of the log" must say so by
+ * name (`SKILLS`, `mcgSkillValues`) rather than walking the object, or an extra key starts counting as a skill.
+ */
+export type CaseSkills = Record<SkillKey, SkillEntry> & Partial<Record<typeof DELIVERY_SKILL_KEY, SkillEntry>>;
+
 export interface CaseRecord {
   id: string;
   /** Local calendar date, YYYY-MM-DD. */
@@ -19,7 +32,7 @@ export interface CaseRecord {
   partner: string;
   overall: Rating | null;
   overallFeedback: string;
-  skills: Record<SkillKey, SkillEntry>;
+  skills: CaseSkills;
   wentWell: string;
   struggled: string;
   /** Business concepts learned; feeds the Knowledge & Learning History. */

@@ -50,6 +50,7 @@ export interface MemoryLiveDeps {
 
 /** Which kind of turn the coach is being asked for, read from the request the engine built (never decided here). */
 export const kindOf = (req: TurnRequest): string => {
+  if (req.system.includes('marking the delivery') || req.system.includes('how a student said what they said')) return 'delivery';
   if (req.system.includes('writing honest, specific feedback') || req.system.includes('writing learning notes')) return 'feedback';
   const last = req.messages[req.messages.length - 1].content;
   if (last.includes('asked a clarifying question')) return 'clarify';
@@ -59,7 +60,9 @@ export const kindOf = (req: TurnRequest): string => {
 };
 
 const defaultReply = (kind: string): unknown =>
-  kind === 'feedback'
+  kind === 'delivery'
+    ? { summary: 'You got to the point sooner as the case went on.', dimensions: [], notes: [] }
+    : kind === 'feedback'
     ? {
         overall_rating: 0,
         overall_feedback: 'You worked through the case steadily.',

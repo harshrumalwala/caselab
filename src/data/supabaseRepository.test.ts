@@ -3,6 +3,7 @@ import { caseToRow, isUuid, rowToCase, withUuidIds, type CaseRow } from './mappi
 import { SupabaseRepository } from './supabaseRepository';
 import { fakeSupabaseClient } from '../test/fakeSupabase';
 import { makeCase, richCase } from '../test/builders';
+import { cleanInput, toInput } from '../domain/factory';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -28,6 +29,25 @@ describe('row mapping', () => {
     const back = rowToCase(caseToRow(makeCase({ skills: { framework: 3 } })));
     expect(back.skills.framework.rating).toBe(3);
     expect(back.skills.quant.rating).toBeNull();
+  });
+
+  it('carries the live case\u2019s delivery rating through a load, a save and a load (issue #257)', () => {
+    const c = makeCase({ skills: { framework: 3 } });
+    c.skills.delivery = { rating: 4, feedback: 'You led with the answer more often than not.' };
+    const row = caseToRow(c);
+    expect((row.skills as Record<string, unknown>).delivery).toEqual({ rating: 4, feedback: 'You led with the answer more often than not.' });
+    // Loading it, editing the case and saving it again must not quietly erase it.
+    const loaded = rowToCase(row);
+    expect(loaded.skills.delivery).toEqual({ rating: 4, feedback: 'You led with the answer more often than not.' });
+    const edited = cleanInput({ ...toInput(loaded), title: 'Renamed by hand' });
+    const again = rowToCase(caseToRow({ ...loaded, ...edited }));
+    expect(again.skills.delivery).toEqual({ rating: 4, feedback: 'You led with the answer more often than not.' });
+    expect(again.skills.framework.rating).toBe(3);
+  });
+
+  it('leaves a case that never had one without the key', () => {
+    expect((caseToRow(makeCase()).skills as Record<string, unknown>).delivery).toBeUndefined();
+    expect(rowToCase(caseToRow(makeCase())).skills.delivery).toBeUndefined();
   });
 
   it('gives imported rows with non-uuid ids fresh uuids and keeps valid ones', () => {

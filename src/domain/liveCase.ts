@@ -1,9 +1,17 @@
 import type { BucketMood } from '../features/improvement/BucketAvatar';
-import type { CaseInfo, Feedback, LiveCatalogCase, LiveView, Stage } from '../data/liveCase';
+import type { CaseInfo, DeliveryDimension, Feedback, LiveCatalogCase, LiveView, Stage } from '../data/liveCase';
 import { CASE_TYPES, SKILLS, type CaseType, type Rating } from './constants';
 import { emptySkills } from './factory';
 import { todayISO } from './dates';
-import type { CaseInput } from './types';
+import { DELIVERY_SKILL_KEY, type CaseInput } from './types';
+
+/** What each of the four parts of delivery is called on screen. The same four the second feedback call judges. */
+export const DELIVERY_LABEL: Record<DeliveryDimension, string> = {
+  answer_first: 'Answer first',
+  tight: 'Tight',
+  signposted: 'Signposted',
+  so_what: 'So what',
+};
 
 /** The interviewer's name in the case log's "Interviewer / partner" column. */
 export const COACH_PARTNER = 'Bucket (AI coach)';
@@ -127,6 +135,12 @@ export function liveCaseToInput(view: Pick<LiveView, 'submissions' | 'endReason'
   for (const { key } of SKILLS) {
     const f = feedback.skills[key];
     skills[key] = { rating: asRating(f.rating), feedback: f.feedback };
+  }
+  // How it was said, kept beside the eight rather than folded into them: not a skill of the log, so it bends none of its fields, and
+  // the database publishes the eight by name, so it stays between the member and their own log (issue #257).
+  const delivery = feedback.delivery;
+  if (delivery && (delivery.summary || delivery.rating !== null)) {
+    skills[DELIVERY_SKILL_KEY] = { rating: asRating(delivery.rating), feedback: delivery.summary };
   }
   const timedOut = view.submissions.filter((s) => s.timedOut).map((s) => SUBMISSION_LABEL[s.kind] ?? s.kind);
   const learning = view.mode === 'learning';

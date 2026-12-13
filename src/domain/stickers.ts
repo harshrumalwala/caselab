@@ -1,4 +1,4 @@
-import { MAIN_CASE_TYPES, SKILL_GROUPS } from './constants';
+import { MAIN_CASE_TYPES, SKILL_GROUPS, mcgSkillValues } from './constants';
 import { addDays, parseISODate, toISODate, weekStartISO } from './dates';
 import { skillMedals } from './medals';
 import { progressFor, skillGains, TITLES } from './progress';
@@ -29,7 +29,7 @@ export interface Sticker {
   earned: boolean;
 }
 
-const hasFeedback = (c: CaseRecord) => c.overallFeedback.trim() !== '' || Object.values(c.skills).some((s) => s.feedback.trim() !== '');
+const hasFeedback = (c: CaseRecord) => c.overallFeedback.trim() !== '' || mcgSkillValues(c.skills).some((s) => s.feedback.trim() !== '');
 
 /** The longest run of weeks in a row with at least one case. */
 export function longestWeekRun(cases: CaseRecord[]): number {

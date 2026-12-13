@@ -1,6 +1,6 @@
 import { SKILLS } from '../domain/constants';
 import { emptySkills, newId, normalizeCase, normalizeOpportunity } from '../domain/factory';
-import type { CaseRecord, OpportunityItem } from '../domain/types';
+import { DELIVERY_SKILL_KEY, type CaseRecord, type OpportunityItem } from '../domain/types';
 
 /** Shape of a row in public.cases (see supabase/migrations). Optional text columns are nullable. */
 export interface CaseRow {
@@ -41,6 +41,10 @@ const blankToNull = (s: string): string | null => (s.trim() === '' ? null : s);
 export function caseToRow(c: CaseRecord): CaseRow {
   const skills: Record<string, unknown> = {};
   for (const s of SKILLS) skills[s.key] = { rating: c.skills[s.key].rating, feedback: c.skills[s.key].feedback };
+  // `skills` is the one column that may carry a rating that is not one of the eight: the live case's delivery rating is written back
+  // as it was read, so editing a case does not erase it (issue #257). The database publishes the eight by name, so it stays private.
+  const delivery = c.skills[DELIVERY_SKILL_KEY];
+  if (delivery) skills[DELIVERY_SKILL_KEY] = { rating: delivery.rating, feedback: delivery.feedback };
   return {
     id: c.id,
     case_date: c.date,

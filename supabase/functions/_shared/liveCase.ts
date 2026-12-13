@@ -1213,6 +1213,25 @@ export function assessmentOf(claimed: Assessment, memberText: string): Assessmen
   return claimed === 'progress' && !madeAStep(memberText) ? 'unclear' : claimed;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// Holding what the model claims to what the member actually wrote
+// ---------------------------------------------------------------------------------------------------------------------------
+// Both strands of the end-of-case feedback keep a rating only where the model quotes the member, and keep a rating for the whole case
+// only where enough of those quotes hold up. The two rules live here, as one definition each, so the correctness strand and the
+// delivery strand cannot drift apart.
+
+/** Text cut down to its words and figures, so a quote matches whatever its spacing, punctuation or capitals. */
+export const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9%$.]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/**
+ * A rating for the whole case is a claim the model gives with no quote of its own. It is kept only when the ratings under it mostly
+ * rest on the student's words: strictly more than half, so a 3-3 split cannot carry it. The count is of ratings the model asserted,
+ * not a fixed number: a stage the case never reached comes back unrated and must not count against a short case.
+ */
+export function overallIsEarned(grounded: number, claimed: number): boolean {
+  return claimed > 0 && grounded * 2 > claimed;
+}
+
 /** The member's last message, which is the one a reply is answering. */
 export function lastMemberMessage(s: SessionState): string {
   for (let i = s.messages.length - 1; i >= 0; i--) if (s.messages[i].from === 'user') return s.messages[i].text;
