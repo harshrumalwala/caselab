@@ -582,3 +582,59 @@ describe('the quote a member reads is cut out of their own writing', () => {
     expect(groundedSpan('close the urban shops', pieces)).toBeNull();
   });
 });
+
+// `norm` keeps `.`, `%` and `$`, so a quote the model rounded off with one of them carried a character the member's writing did
+// not: the match failed and the dimension rating went with it, and through `deliveryRating` the rating for the whole case could go
+// too (issue #264). A trailing comma or question mark always matched, so which mark the model reached for decided whether the
+// member kept a rating. The quote is now trimmed at its ends and tried again. The member's writing is never touched.
+describe('a mark the model puts on the end of a quote no longer costs the rating', () => {
+  /** A fragment of the member's discussion. They carried on ' and they are loss-making outright', so they wrote no full stop here. */
+  const FRAGMENT = 'They are half the revenue per store of urban';
+  const note = (evidence: string) => ({ surface: 'discussion', dimension: 'tight', note: 'Say what it means for the client.', evidence });
+
+  it('keeps the dimension rating when the model ends the fragment with a full stop, and stores the fragment', () => {
+    const state = pilotState();
+    const d = onlyDimension('tight', 4, FRAGMENT + '.', state);
+    expect(d.dimensions.tight).toEqual({ rating: 4, evidence: FRAGMENT });
+    expect(memberWriting(state)).toContain(d.dimensions.tight.evidence); // their own span, not the model's copy of it
+    expect(d.rating).toBe(4); // the rating for the whole case stands on that one, and used to go down with it
+  });
+
+  it('keeps a note on the same quote, so both halves of the strand get it', () => {
+    const state = pilotState();
+    const sent = (evidence: string) =>
+      parseDelivery(JSON.stringify({ summary: 'You came across clearly.', dimensions: [], notes: [note(evidence)] }), state)!;
+    expect(sent(FRAGMENT + '.').notes).toEqual([note(FRAGMENT)]);
+    expect(sent('They are half the revenue per shop of urban.').notes).toEqual([]); // one word changed, and it is gone again
+  });
+
+  it("refuses a quote whose words are not the member's, full stop or no full stop, and keeps one that is", () => {
+    const state = pilotState();
+    expect(onlyDimension('tight', 4, FRAGMENT + '.', state).dimensions.tight.rating).toBe(4); // the control: here the trim bites
+    const notTheirs: Array<[string, string]> = [
+      ['a changed word', 'They are half the revenue per shop of urban.'],
+      ['a dropped word', 'They are half the revenue per of urban.'],
+      ['a changed word order', 'They are half the revenue of urban per store.'],
+      ['words they never wrote at all', 'The suburban stores were the best thing about the chain.'],
+    ];
+    for (const [what, evidence] of notTheirs) {
+      const d = onlyDimension('tight', 4, evidence, state);
+      expect(d.dimensions.tight, what).toEqual({ rating: null, evidence: '' });
+      expect(d.rating, what).toBeNull();
+    }
+    // The same four without the full stop, so it is the words doing the refusing and not the punctuation.
+    for (const [what, evidence] of notTheirs) expect(onlyDimension('tight', 4, evidence.slice(0, -1), state).dimensions.tight.rating, what).toBeNull();
+    // And a quote that is nothing but the characters the trim takes off: there is no word or figure left to stand on.
+    expect(onlyDimension('tight', 4, '......', state).dimensions.tight).toEqual({ rating: null, evidence: '' });
+  });
+
+  it('takes the mark off the ends of a quote and never out of the middle', () => {
+    const pieces = ['Off-peak is 40% of the week and we lose $5m a year at a margin of 3.5 points'];
+    expect(groundedSpan('Off-peak is 40%.', pieces)).toBe('Off-peak is 40%'); // the model's full stop goes, the member's % stays
+    expect(groundedSpan('$5m a year.', pieces)).toBe('$5m a year');
+    expect(groundedSpan('.we lose $5m a year', pieces)).toBe('we lose $5m a year');
+    expect(groundedSpan('a margin of 3.5 points...', pieces)).toBe('a margin of 3.5 points');
+    expect(groundedSpan('a margin of 35 points', pieces)).toBeNull(); // 3.5 is not 35
+    expect(groundedSpan('of the week and we lose 5m', pieces)).toBeNull(); // the `$` is in the middle, and it is theirs
+  });
+});
