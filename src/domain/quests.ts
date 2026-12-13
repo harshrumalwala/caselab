@@ -1,4 +1,4 @@
-import { MAIN_CASE_TYPES, SKILL_GROUPS, type CaseType, type SkillGroupKey } from './constants';
+import { MAIN_CASE_TYPES, SKILL_GROUPS, mcgSkillValues, type CaseType, type SkillGroupKey } from './constants';
 import { parseISODate, weekStartISO } from './dates';
 import { canonicalIndustry, caseSkillValue, mean, sortAsc } from './stats';
 import type { CaseRecord } from './types';
@@ -39,7 +39,7 @@ const industries = (cases: CaseRecord[]) => {
   return set;
 };
 const partners = (cases: CaseRecord[]) => new Set(cases.map((c) => c.partner.trim().toLowerCase()).filter(Boolean));
-const hasFeedback = (c: CaseRecord) => c.overallFeedback.trim() !== '' || Object.values(c.skills).some((s) => s.feedback.trim() !== '');
+const hasFeedback = (c: CaseRecord) => c.overallFeedback.trim() !== '' || mcgSkillValues(c.skills).some((s) => s.feedback.trim() !== '');
 
 /** The skill whose last few ratings average lowest (needs three ratings), so there is something real to work on. */
 function weakestSkill(before: CaseRecord[]): { key: SkillGroupKey; label: string } | null {

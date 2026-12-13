@@ -86,6 +86,7 @@ interface World {
 }
 
 const kindOf = (req: TurnRequest): string => {
+  if (req.system.includes('marking the delivery') || req.system.includes('how a student said what they said')) return 'delivery';
   if (req.system.includes('writing honest, specific feedback') || req.system.includes('writing learning notes')) return 'feedback';
   const last = req.messages[req.messages.length - 1].content;
   if (last.includes('asked a clarifying question')) return 'clarify';
@@ -99,12 +100,22 @@ const kindOf = (req: TurnRequest): string => {
 
 const turn = (message: string, over: Record<string, unknown> = {}) => ({ message, assessment: 'unclear', beat_complete: false, direction_clear: false, ...over });
 
+/** What the delivery judge sends back on a case whose quotes are all real (issue #257). */
+const GOOD_DELIVERY = {
+  summary: 'You got to the point faster as the case went on.',
+  dimensions: [
+    { key: 'answer_first', rating: 4, evidence: 'Demand, supply, cost' },
+    { key: 'tight', rating: 4, evidence: 'Off-peak is 40 percent so profit is under pressure' },
+  ],
+  notes: [{ surface: 'discussion', dimension: 'so_what', note: 'Say what the figure means for the client.', evidence: 'Off-peak is 40 percent so profit is under pressure' }],
+};
+
 function makeWorld(): World {
   const db = new Map<string, StoredSession>();
   const asked: TurnRequest[] = [];
   const starts: number[] = [];
   const script: World['script'] = {
-    reply: (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : turn(`Coach reply to ${kind}`, { assessment: 'progress' })),
+    reply: (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn(`Coach reply to ${kind}`, { assessment: 'progress' })),
   };
   const deps: LiveDeps = {
     now: () => clock.t,
@@ -154,6 +165,13 @@ const view = (r: LiveResponse): LiveView => {
   return r.view;
 };
 const begin = async () => view(await call({ type: 'start', libraryId: LIB }));
+/** The last request of one kind. The end of a case makes two: the feedback, then the delivery strand beside it (issue #257). */
+const lastAsked = (kind: string): TurnRequest => {
+  const req = [...w.asked].reverse().find((r) => kindOf(r) === kind);
+  if (!req) throw new Error(`no ${kind} request was made`);
+  return req;
+};
+const askedOf = (kind: string): TurnRequest[] => w.asked.filter((r) => kindOf(r) === kind);
 const at = (s: number) => {
   clock.t = T0 + sec(s);
 };
@@ -523,7 +541,7 @@ describe('the feedback', () => {
     at(5000);
     await call({ type: 'resume', sessionId: id });
     w.asked.length = 0;
-    w.script.reply = () => GOOD_FEEDBACK;
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
     return id;
   }
 
@@ -537,10 +555,11 @@ describe('the feedback', () => {
     const id = await finishedCase();
     const first = view(await call({ type: 'finish', sessionId: id }));
     expect(first.feedback?.overall.feedback).toContain('clear structure');
-    expect(w.asked).toHaveLength(1);
+    expect(askedOf('feedback')).toHaveLength(1);
     const second = view(await call({ type: 'finish', sessionId: id }));
     expect(second.feedback).toEqual(first.feedback);
-    expect(w.asked).toHaveLength(1);
+    expect(askedOf('feedback')).toHaveLength(1);
+    expect(askedOf('delivery')).toHaveLength(1);
   });
 
   it('is given what the student wrote, the pacing, and the solution as a yardstick, but never the scratchpad', async () => {
@@ -552,7 +571,7 @@ describe('the feedback', () => {
     at(5000);
     await call({ type: 'resume', sessionId: v.sessionId });
     await call({ type: 'finish', sessionId: v.sessionId });
-    const request = JSON.stringify(w.asked.at(-1));
+    const request = JSON.stringify(lastAsked('feedback'));
     expect(request).toContain('Demand, supply, cost');
     expect(request).toContain('SECRET-REC'); // the yardstick
     expect(request).not.toContain('MY PRIVATE JOTTINGS');
@@ -586,7 +605,7 @@ describe('the feedback', () => {
     const r = view(await call({ type: 'finish', sessionId: id }));
     expect(collided).toBe(true);
     expect(r.feedback).not.toBeNull();
-    expect(w.asked).toHaveLength(1);
+    expect(askedOf('feedback')).toHaveLength(1);
   });
 
   it('does not save, or change the version, for a draft that has no open box to go in', async () => {
@@ -604,6 +623,128 @@ describe('the feedback', () => {
     expect(w.asked).toHaveLength(MAX_FEEDBACK_ATTEMPTS);
     const back = view(await call({ type: 'resume', sessionId: id }));
     expect(back.messages.some((m) => m.from === 'user')).toBe(true); // the work is still there
+  });
+});
+
+/**
+ * The second strand of the debrief: how they said it, asked for after the correctness call and only if that one parsed (issue #257).
+ * The three failure paths are here because nothing exercises them by hand: a member who ends a thirty-minute case must never lose the
+ * feedback they do have because the delivery judge had a bad minute.
+ */
+describe('how you said it', () => {
+  /** A case with enough writing in it to be judged on how it was said, ended and ready for the debrief. */
+  async function wordyCase(): Promise<string> {
+    const id = await toExhibits();
+    w.script.reply = () => turn('Good', { assessment: 'progress' });
+    await call({ type: 'say', sessionId: id, text: 'Off-peak is 40 percent so profit is under pressure, and that is the number that decides this case' });
+    at(5000);
+    await call({ type: 'resume', sessionId: id });
+    w.asked.length = 0;
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
+    return id;
+  }
+
+  const DELIVERY = {
+    summary: 'You led with the answer by the end, less so at the start.',
+    dimensions: [{ key: 'answer_first', rating: 4, evidence: 'Demand, supply, cost' }, { key: 'so_what', rating: 4, evidence: 'the number that decides this case' }],
+    notes: [{ surface: 'discussion', dimension: 'so_what', note: 'Land the figure on what it means for the client.', evidence: 'the number that decides this case' }],
+  };
+
+  it('is asked for after the feedback, stored with it in one save, and both calls are paid for', async () => {
+    const id = await wordyCase();
+    w.script.reply = (kind) => (kind === 'delivery' ? DELIVERY : GOOD_FEEDBACK);
+    w.deps.ask = async (req) => {
+      w.asked.push(structuredClone(req));
+      return { text: JSON.stringify(await w.script.reply(kindOf(req), req)), stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 10 } };
+    };
+    const versionBefore = w.db.get(id)!.version;
+    const v = view(await call({ type: 'finish', sessionId: id }));
+    expect(w.asked.map(kindOf)).toEqual(['feedback', 'delivery']); // in that order, and only once each
+    expect(v.feedback!.overall.feedback).toContain('clear structure');
+    expect(v.feedback!.delivery).toMatchObject({ summary: DELIVERY.summary, rating: 4 });
+    expect(v.feedback!.delivery!.notes).toHaveLength(1);
+    expect(w.db.get(id)!.version).toBe(versionBefore + 2); // the attempt, then the one save that keeps both strands
+    expect(w.db.get(id)!.state.usage?.calls).toBe(2);
+    expect(w.db.get(id)!.feedbackAttempts).toBe(1);
+  });
+
+  it('leaves the member the debrief they would have had, with no card and no error, when the delivery call throws', async () => {
+    const id = await wordyCase();
+    const real = w.deps.ask;
+    w.deps.ask = async (req) => {
+      if (kindOf(req) === 'delivery') throw new Error('the model fell over');
+      return { ...(await real(req)), usage: { inputTokens: 100, outputTokens: 10 } };
+    };
+    const v = view(await call({ type: 'finish', sessionId: id }));
+    expect(v.feedback!.overall.feedback).toContain('clear structure');
+    expect(v.feedback!.skills.framework.rating).toBe(4);
+    expect(v.feedback!.delivery).toEqual({ rating: null, summary: '', dimensions: expect.anything(), notes: [] });
+    expect(w.db.get(id)!.feedbackAttempts).toBe(1); // the delivery call costs nobody a try at the feedback
+    expect(w.db.get(id)!.state.usage?.calls).toBe(1); // one call made, one call paid for
+  });
+
+  it('does the same when the delivery call comes back as something that is not its answer', async () => {
+    const id = await wordyCase();
+    w.script.reply = (kind) => (kind === 'delivery' ? 'nope, here are some words' : GOOD_FEEDBACK);
+    const v = view(await call({ type: 'finish', sessionId: id }));
+    expect(v.feedback!.overall.feedback).toContain('clear structure');
+    expect(v.feedback!.delivery!.summary).toBe('');
+    expect(v.feedback!.delivery!.notes).toEqual([]);
+    expect(w.db.get(id)!.feedbackAttempts).toBe(1);
+    // A second finish keeps what was stored and asks for nothing again.
+    w.asked.length = 0;
+    expect(view(await call({ type: 'finish', sessionId: id })).feedback!.delivery!.summary).toBe('');
+    expect(w.asked).toHaveLength(0);
+  });
+
+  it('is never asked for, and never paid for, when the feedback itself could not be written', async () => {
+    const id = await wordyCase();
+    w.script.reply = (kind) => (kind === 'delivery' ? DELIVERY : 'not json at all');
+    expect(await call({ type: 'finish', sessionId: id })).toMatchObject({ status: 'failed' });
+    expect(askedOf('delivery')).toHaveLength(0);
+    expect(askedOf('feedback')).toHaveLength(1);
+    expect(w.db.get(id)!.feedbackAttempts).toBe(1);
+    expect(w.db.get(id)!.state.usage?.calls ?? 0).toBe(0);
+  });
+
+  it('changes nothing about the feedback request, and nothing about a single rating', async () => {
+    const id = await wordyCase();
+    view(await call({ type: 'finish', sessionId: id }));
+    const withStrand = view(await call({ type: 'resume', sessionId: id })).feedback!;
+    const asked = lastAsked('feedback');
+    expect(asked.maxTokens).toBe(5000);
+    expect(asked.effort).toBe('medium');
+    expect(asked.system).toContain('writing honest, specific feedback');
+    for (const word of ['answer_first', 'so_what', 'signposted', 'How you said it']) expect(JSON.stringify(asked), word).not.toContain(word);
+
+    // The same case again, with the delivery call failing outright: byte for byte the same request, and the same ratings.
+    w = makeWorld();
+    clock.t = T0;
+    const other = await wordyCase();
+    const realAsk = w.deps.ask;
+    w.deps.ask = async (req) => {
+      if (kindOf(req) === 'delivery') throw new Error('no delivery today');
+      return realAsk(req);
+    };
+    const without = view(await call({ type: 'finish', sessionId: other })).feedback!;
+    expect(JSON.stringify(lastAsked('feedback'))).toBe(JSON.stringify(asked));
+    expect(without.overall.rating).toBe(withStrand.overall.rating);
+    expect(without.skills).toEqual(withStrand.skills);
+  });
+
+  it('shows the member no mark and no rating in learning mode', async () => {
+    const v = view(await call({ type: 'start', libraryId: LIB, mode: 'learning' }));
+    const id = v.sessionId;
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'submit', sessionId: id, text: 'Demand, supply and cost, and that is the number that decides this case, plainly enough for anyone' });
+    await call({ type: 'end', sessionId: id });
+    w.script.reply = (kind) => (kind === 'delivery' ? { ...DELIVERY, notes: [{ ...DELIVERY.notes[0], surface: 'framework' }] } : GOOD_FEEDBACK);
+    const done = view(await call({ type: 'finish', sessionId: id }));
+    expect(done.feedback!.delivery!.rating).toBeNull();
+    for (const d of Object.values(done.feedback!.delivery!.dimensions)) expect(d.rating).toBeNull();
+    expect(done.feedback!.delivery!.summary).toBe(DELIVERY.summary); // the words are still theirs to read
+    expect(done.feedback!.delivery!.notes).toHaveLength(1);
   });
 });
 
@@ -1514,9 +1655,10 @@ describe('which model, and what it cost', () => {
     expect(w.asked[0].model).toBe('coach');
     at(5000);
     await call({ type: 'resume', sessionId: id });
-    w.script.reply = () => GOOD_FEEDBACK;
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
     await call({ type: 'finish', sessionId: id });
-    expect(w.asked.at(-1)!.model).toBe('feedback');
+    expect(lastAsked('feedback').model).toBe('feedback');
+    expect(lastAsked('delivery').model).toBe('feedback'); // how it was said is judged by the stronger model too
   });
 
   it('keeps the tokens every model call used with the case, so the real cost can be read back', async () => {
@@ -1528,9 +1670,8 @@ describe('which model, and what it cost', () => {
     expect(w.db.get(v.sessionId)!.state.usage).toEqual({ calls: 2, inputTokens: 2000, outputTokens: 200, cacheReadTokens: 800, cacheWriteTokens: 100 });
     at(5000);
     await call({ type: 'resume', sessionId: v.sessionId });
-    w.script.reply = () => GOOD_FEEDBACK;
     await call({ type: 'finish', sessionId: v.sessionId });
-    expect(w.db.get(v.sessionId)!.state.usage?.calls).toBe(3); // the feedback counts too
+    expect(w.db.get(v.sessionId)!.state.usage?.calls).toBe(4); // the two calls that end a case count too (issue #257)
     expect(JSON.stringify(view(await call({ type: 'resume', sessionId: v.sessionId })))).not.toContain('inputTokens'); // and the member never sees it
   });
 });
@@ -1603,10 +1744,10 @@ describe('modes, pausing and ending, in the handler', () => {
     const done = view(await call({ type: 'end', sessionId: id }));
     expect(done).toMatchObject({ status: 'done', stage: 'done', endReason: 'ended_early' });
     w.asked.length = 0;
-    w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : turn('ok'));
+    w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
     const fed = view(await call({ type: 'finish', sessionId: id }));
     expect(fed.feedback).not.toBeNull();
-    expect(JSON.stringify(w.asked.at(-1))).toContain('chose to end it early');
+    expect(JSON.stringify(lastAsked('feedback'))).toContain('chose to end it early');
   });
 
   it('does not ask the model for feedback on a case that was ended before anything was written', async () => {
@@ -1639,10 +1780,10 @@ describe('the member moves on from an exhibit', () => {
     await call({ type: 'next', sessionId: id });
     await call({ type: 'say', sessionId: id, text: 'Off-peak is 32 percent' });
     await call({ type: 'next', sessionId: id }); // after the last exhibit: on to the step that has no exhibit of its own
-    w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : turn('ok'));
+    w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
     await call({ type: 'end', sessionId: id });
     await call({ type: 'finish', sessionId: id });
-    expect(JSON.stringify(w.asked.at(-1))).toContain('the student chose to move on');
+    expect(JSON.stringify(lastAsked('feedback'))).toContain('the student chose to move on');
   });
 });
 
@@ -1739,10 +1880,10 @@ describe('a case that hands over no exhibit at all (issue #193)', () => {
 
   /** The same case ended and judged: what the feedback model was sent. */
   async function feedbackFor(id: string, userId = ME): Promise<string> {
-    w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : turn('ok'));
+    w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
     await call({ type: 'end', sessionId: id }, userId);
     await call({ type: 'finish', sessionId: id }, userId);
-    return JSON.stringify(w.asked.at(-1));
+    return JSON.stringify(lastAsked('feedback'));
   }
 
   it('does not tell the model an exhibit was shown for a part that is only talked through', async () => {
@@ -1906,7 +2047,7 @@ describe('learning mode, in the handler', () => {
     await call({ type: 'end', sessionId: v.sessionId });
     w.script.reply = () => GOOD_FEEDBACK; // asks for ratings anyway
     const done = view(await call({ type: 'finish', sessionId: v.sessionId }));
-    const request = w.asked.at(-1)!;
+    const request = lastAsked('feedback');
     expect(request.system).toContain('This is for learning, not for grading');
     expect(JSON.stringify(request)).toContain('the case had no clock');
     expect(done.feedback!.overall.rating).toBeNull();

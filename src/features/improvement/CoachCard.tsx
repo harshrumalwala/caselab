@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, ThumbsUp, Wrench } from 'lucide-react';
-import { skillGroupLabel } from '../../domain/constants';
+import { mcgSkillValues, skillGroupLabel } from '../../domain/constants';
 import { formatDate } from '../../domain/dates';
 import type { CaseRecord } from '../../domain/types';
 import { Badge } from '../../components/ui/Badge';
@@ -16,7 +16,8 @@ import { BucketAvatar } from './BucketAvatar';
 
 /** Whether a case has any writing for the coach to read: feedback, notes, what was learned, or feedback on a single skill. */
 export function hasWriting(c: CaseRecord): boolean {
-  const texts = [c.overallFeedback, c.wentWell, c.struggled, c.concepts, c.nextFocus, ...Object.values(c.skills).map((s) => s.feedback)];
+  // The eight of the log, which is what the coach is sent: a delivery note from a live case is not writing for it to read (issue #257).
+  const texts = [c.overallFeedback, c.wentWell, c.struggled, c.concepts, c.nextFocus, ...mcgSkillValues(c.skills).map((s) => s.feedback)];
   return texts.some((t) => t.trim() !== '');
 }
 

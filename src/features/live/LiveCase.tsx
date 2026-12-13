@@ -7,7 +7,7 @@ import { Badge, RatingBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { chipClass } from '../../components/ui/chips';
-import { groupLanes, handInLine, liveCaseToInput, searchCases, type Lane } from '../../domain/liveCase';
+import { DELIVERY_LABEL, groupLanes, handInLine, liveCaseToInput, searchCases, type Lane } from '../../domain/liveCase';
 import { SKILLS } from '../../domain/constants';
 import { useData } from '../../state/DataProvider';
 import { useLive } from '../../state/LiveProvider';
@@ -396,6 +396,24 @@ function Finished({ s, view, onAgain }: { s: LiveSession; view: LiveView; onAgai
                   );
                 })}
               </ul>
+            </Card>
+          )}
+
+          {feedback.delivery && (Boolean(feedback.delivery.summary) || feedback.delivery.notes.length > 0) && (
+            <Card className="space-y-3">
+              <h2 className="text-lg font-bold text-ink">How you said it</h2>
+              {feedback.delivery.summary && <p className="text-sm leading-relaxed text-ink">{feedback.delivery.summary}</p>}
+              {feedback.delivery.notes.length > 0 && (
+                <ul className="divide-y divide-line rounded-2xl border border-line">
+                  {feedback.delivery.notes.map((n) => (
+                    <li key={n.surface} className="px-4 py-3">
+                      <p className="text-sm font-semibold text-ink">{DELIVERY_LABEL[n.dimension]}</p>
+                      <p className="mt-0.5 text-sm text-ink-2">{n.note}</p>
+                      {n.evidence && <p className="mt-1 text-xs italic text-muted">You wrote: “{n.evidence}”</p>}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Card>
           )}
 

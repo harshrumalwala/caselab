@@ -194,8 +194,8 @@ export function priceUsage(usage, rates) {
 }
 
 /**
- * What one turn cost. The feedback call is the one call `finish` makes, so a `finish` turn is priced at Sonnet and everything else at
- * Haiku. A turn whose prompt (input plus cache reads) passes 100,000 tokens is priced at the higher Haiku tier and flagged; when the turn
+ * What one turn cost. Every call `finish` makes goes to Sonnet — the feedback, and the delivery strand beside it (issue #257) — so a
+ * `finish` turn is priced at Sonnet and everything else at Haiku. A turn whose prompt (input plus cache reads) passes 100,000 tokens is priced at the higher Haiku tier and flagged; when the turn
  * made more than one call the threshold cannot be attributed to a single prompt, so `tierCertain` is false and the flag is printed with
  * "single-call turns only".
  */
@@ -227,7 +227,7 @@ export const usd = (n) => {
 // ---------------------------------------------------------------------------------------------------------------------------
 
 export const RESERVE_FLOOR = 0.05;
-/** A `finish` is a Sonnet call over the whole transcript, so it reserves more. */
+/** A `finish` is two Sonnet calls over the whole transcript (the feedback, then how it was said), so it reserves more. */
 export const FINISH_RESERVE_FLOOR = 0.25;
 
 /** What the next call might cost: the dearest turn of this pilot so far, never less than the floor for this kind of action. */

@@ -7,16 +7,16 @@ import {
   type Rating,
   type ShareMode,
   type SkillGroupKey,
-  type SkillKey,
 } from './constants';
 import { isValidISODate, todayISO } from './dates';
 import {
+  DELIVERY_SKILL_KEY,
   SCHEMA_VERSION,
   type AppData,
   type CaseInput,
   type CaseRecord,
+  type CaseSkills,
   type OpportunityItem,
-  type SkillEntry,
 } from './types';
 
 export function newId(): string {
@@ -26,8 +26,8 @@ export function newId(): string {
   return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function emptySkills(): Record<SkillKey, SkillEntry> {
-  const out = {} as Record<SkillKey, SkillEntry>;
+export function emptySkills(): CaseSkills {
+  const out = {} as CaseSkills;
   for (const s of SKILLS) out[s.key] = { rating: null, feedback: '' };
   return out;
 }
@@ -70,9 +70,11 @@ export function toInput(c: CaseRecord): CaseInput {
   return { ...input, skills: cloneSkills(c.skills) };
 }
 
-export function cloneSkills(skills: Record<SkillKey, SkillEntry>): Record<SkillKey, SkillEntry> {
+export function cloneSkills(skills: CaseSkills): CaseSkills {
   const out = emptySkills();
   for (const s of SKILLS) out[s.key] = { ...skills[s.key] };
+  // The live case's delivery rating is not one of the eight, and is carried through rather than dropped (issue #257).
+  if (skills[DELIVERY_SKILL_KEY]) out[DELIVERY_SKILL_KEY] = { ...skills[DELIVERY_SKILL_KEY] };
   return out;
 }
 
@@ -94,6 +96,8 @@ export function cleanInput(input: CaseInput): CaseInput {
   for (const s of SKILLS) {
     skills[s.key] = { rating: input.skills[s.key]?.rating ?? null, feedback: t(input.skills[s.key]?.feedback ?? '') };
   }
+  const delivery = input.skills[DELIVERY_SKILL_KEY];
+  if (delivery) skills[DELIVERY_SKILL_KEY] = { rating: delivery.rating ?? null, feedback: t(delivery.feedback ?? '') };
   return {
     ...input,
     title: t(input.title),
@@ -143,6 +147,12 @@ export function normalizeCase(raw: unknown): CaseRecord | null {
       const entry = e as Record<string, unknown>;
       skills[s.key] = { rating: normalizeRating(entry.rating), feedback: str(entry.feedback) };
     }
+  }
+  // The delivery rating a live case leaves here is not one of the eight, and survives being read and written back (issue #257).
+  const rawDelivery = rawSkills[DELIVERY_SKILL_KEY];
+  if (rawDelivery && typeof rawDelivery === 'object') {
+    const entry = rawDelivery as Record<string, unknown>;
+    skills[DELIVERY_SKILL_KEY] = { rating: normalizeRating(entry.rating), feedback: str(entry.feedback) };
   }
 
   const caseType = (CASE_TYPES as readonly string[]).includes(str(r.caseType))

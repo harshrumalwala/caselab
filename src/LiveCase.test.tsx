@@ -44,9 +44,25 @@ async function startCase(env: FakeEnv) {
   return user;
 }
 
+/** What the delivery judge sends back: a summary, a rating that quotes the member, and one note (issue #257). */
+const DELIVERY = {
+  summary: 'You got to the point sooner as the case went on.',
+  dimensions: [
+    { key: 'answer_first', rating: 4, evidence: 'Do not open yet; test off-peak demand first.' },
+    { key: 'so_what', rating: 4, evidence: 'Off-peak is 40 percent, so I would check costs next' },
+  ],
+  notes: [
+    // The recommendation was eight words long, which is too little writing to say how it was said: this note is dropped in code.
+    { surface: 'recommendation', dimension: 'answer_first', note: 'You opened with the answer here.', evidence: 'Do not open yet; test off-peak demand first.' },
+    { surface: 'discussion', dimension: 'so_what', note: 'You read the figure and said what you would do about it.', evidence: 'Off-peak is 40 percent, so I would check costs next' },
+  ],
+};
+
 const reply = (env: FakeEnv, fn: (kind: string) => Record<string, unknown>) => {
   env.live.control.reply = (kind) =>
-    kind === 'feedback'
+    kind === 'delivery'
+      ? DELIVERY
+      : kind === 'feedback'
       ? {
           overall_rating: 3,
           overall_feedback: 'You found the main issue and kept going.',
@@ -274,6 +290,62 @@ describe('the whole case', () => {
     expect(cases[0].skills.framework).toMatchObject({ rating: 4, feedback: 'Clear buckets.' });
     expect(cases[0].skills.behavioral1.rating).toBeNull();
     expect(cases[0].otherNotes).toContain('drafted by the AI');
+  });
+
+  it('says how it was said, beside whether it was right, with the member\u2019s own words under each note', async () => {
+    const env = createFakeEnv();
+    const user = await startCase(env);
+    await throughToTheEnd(env, user);
+    await screen.findByRole('heading', { name: 'Army Hotel' });
+
+    const card = screen.getByRole('heading', { name: 'How you said it' }).closest('section')!;
+    expect(within(card).getByText('You got to the point sooner as the case went on.')).toBeInTheDocument();
+    expect(within(card).getByText('So what')).toBeInTheDocument();
+    expect(within(card).getByText('You read the figure and said what you would do about it.')).toBeInTheDocument();
+    expect(within(card).getByText(/You wrote: “Off-peak is 40 percent, so I would check costs next”/)).toBeInTheDocument();
+    // Eight words of recommendation is not enough writing to be told how it was said, so that note never reached the screen.
+    expect(within(card).queryByText('You opened with the answer here.')).not.toBeInTheDocument();
+    // Words only: no mark anywhere on the card, in any mode, and none of the measurements behind it either.
+    expect(within(card).queryByText(/^[1-5]$/)).not.toBeInTheDocument();
+    expect(card.textContent).not.toMatch(/\d+ (?:words|sentences|messages)/);
+    // It is between the skills and the part-by-part debrief.
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf('How you said it')).toBeGreaterThan(headings.indexOf('Skills'));
+    expect(headings.indexOf('How you said it')).toBeLessThan(headings.indexOf('Part by part'));
+    // The copy says what the thing is and stops: it never says what the feedback used to be.
+    expect(card.textContent).not.toMatch(/used to|previously|now also|before this|in addition to the/i);
+    expect(card.textContent).not.toMatch(/Claude|Anthropic/i);
+
+    // The rating is kept with the case, where the trend can read it, and never as one of the eight.
+    await screen.findByText(/Saved to your case log/);
+    const { cases } = await env.repo.loadAll();
+    expect(cases[0].skills.delivery).toEqual({ rating: 4, feedback: 'You got to the point sooner as the case went on.' });
+    expect(cases[0].otherNotes).not.toContain('got to the point');
+  });
+
+  it('shows no card, and no error, on a case finished before any of this existed', async () => {
+    const env = createFakeEnv();
+    // What the screen is handed for a session stored before the delivery strand: a feedback object with no delivery key at all.
+    const strip = <T extends { feedback: { delivery?: unknown } | null }>(v: T): T => {
+      if (v.feedback) delete v.feedback.delivery;
+      return v;
+    };
+    const realFinish = env.live.finish.bind(env.live);
+    const realResume = env.live.resume.bind(env.live);
+    env.live.finish = async (id: string) => strip(await realFinish(id));
+    env.live.resume = async () => {
+      const v = await realResume();
+      return v && strip(v);
+    };
+    const user = await startCase(env);
+    await throughToTheEnd(env, user);
+
+    expect(await screen.findByText('You found the main issue and kept going.')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'How you said it' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await screen.findByText(/Saved to your case log/);
+    const { cases } = await env.repo.loadAll();
+    expect(cases[0].skills.delivery).toBeUndefined();
   });
 
   it('logs the case only once, and opening the tab afterwards starts afresh instead of showing the last case', async () => {

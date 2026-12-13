@@ -67,6 +67,39 @@ describe('the case log entry for a finished live case', () => {
     expect(learned.overall).toBeNull();
   });
 
+  it('keeps how it was said beside the eight, and writes it nowhere else (issue #257)', () => {
+    const delivery = {
+      rating: 4,
+      summary: 'You led with the answer more often than not.',
+      dimensions: { answer_first: { rating: 4, evidence: 'Demand, supply and cost' }, tight: { rating: null, evidence: '' }, signposted: { rating: null, evidence: '' }, so_what: { rating: null, evidence: '' } },
+      notes: [{ surface: 'framework' as const, dimension: 'tight' as const, note: 'Two sentences would have done it.', evidence: 'Demand, supply and cost' }],
+    };
+    const said = liveCaseToInput(VIEW, INFO, { ...FEEDBACK, delivery });
+    expect(said.skills.delivery).toEqual({ rating: 4, feedback: 'You led with the answer more often than not.' });
+    // Not in the log's own fields, and not in the notes either: the eight are the eight.
+    expect(said.skills.framework).toEqual({ rating: 4, feedback: 'Clear buckets.' });
+    expect(said.otherNotes).not.toContain('led with the answer');
+    expect(said.overallFeedback).not.toContain('led with the answer');
+    expect(said.nextFocus).not.toContain('led with the answer');
+  });
+
+  it('leaves the delivery key off a case that has no delivery strand, and off one that earned no rating or summary', () => {
+    expect(liveCaseToInput(VIEW, INFO, FEEDBACK).skills.delivery).toBeUndefined();
+    const emptyStrand = { rating: null, summary: '', dimensions: { answer_first: { rating: null, evidence: '' }, tight: { rating: null, evidence: '' }, signposted: { rating: null, evidence: '' }, so_what: { rating: null, evidence: '' } }, notes: [] };
+    expect(liveCaseToInput(VIEW, INFO, { ...FEEDBACK, delivery: emptyStrand }).skills.delivery).toBeUndefined();
+  });
+
+  it('keeps the words but no mark from a learning case', () => {
+    const delivery = {
+      rating: null,
+      summary: 'Warmer and clearer by the end.',
+      dimensions: { answer_first: { rating: null, evidence: '' }, tight: { rating: null, evidence: '' }, signposted: { rating: null, evidence: '' }, so_what: { rating: null, evidence: '' } },
+      notes: [],
+    };
+    const learned = liveCaseToInput({ ...VIEW, mode: 'learning' }, INFO, { ...FEEDBACK, delivery });
+    expect(learned.skills.delivery).toEqual({ rating: null, feedback: 'Warmer and clearer by the end.' });
+  });
+
   it('keeps the notes short when nothing went wrong, and falls back to "Other" for a type it does not know', () => {
     const calm = liveCaseToInput({ ...VIEW, submissions: [], endReason: 'completed' }, { ...INFO, caseType: 'Something New' }, { ...FEEDBACK, unfinished: [] });
     expect(calm.caseType).toBe('Other');

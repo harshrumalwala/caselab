@@ -35,6 +35,8 @@ import {
   endEarly,
   isUntimed,
   moveOn,
+  norm,
+  overallIsEarned,
   pause,
   type Assessment,
   type Beat,
@@ -47,6 +49,10 @@ import {
   type Submission,
   type Usage,
 } from './liveCase.ts';
+import { deliveryRequest, emptyDelivery, parseDelivery, type Delivery } from './liveDelivery.ts';
+
+/** The rule that keeps a rating for the whole case only where the quotes under it hold up. Defined in liveCase.ts; both strands use it. */
+export { overallIsEarned };
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The case, as the book's write-up gives it
@@ -241,6 +247,11 @@ export interface Feedback {
   improvementArea: (typeof GROUP_KEYS)[number] | null;
   debrief: { stage: string; observed: string; toImprove: string }[];
   unfinished: string[];
+  /**
+   * How they said it, judged apart from whether they were right (issue #257): a second model call that never sees the book's answer.
+   * Absent on a case finished before the strand existed, and on one whose delivery call failed, so the debrief stands without it.
+   */
+  delivery?: Delivery;
 }
 
 export interface CaseInfo {
@@ -889,7 +900,6 @@ export interface Turn {
   dataRequest: boolean;
 }
 
-const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9%$.]+/g, ' ').replace(/\s+/g, ' ').trim();
 export const FALLBACK = 'Let us stay with your reasoning. What would you take from that, and what would you do next?';
 /** When a reply that was meant to lead has to be thrown away, the stand-in still points somewhere, instead of asking the member to think again. */
 export const LEAD_FALLBACK = 'Let me get you moving. Start with the biggest number, or the biggest change, in what you have in front of you: what is it, and what could be driving it?';
@@ -1355,15 +1365,6 @@ export function nothingToJudge(): Feedback {
 
 const rating = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 5 ? v : null);
 
-/**
- * The headline rating is a claim about the whole case, but the model gives it with no quote of its own. It is kept only when the
- * skill ratings under it mostly rest on the student's words: strictly more than half, so a 3-3 split cannot carry it. The count is of
- * ratings the model asserted, not a fixed six: a stage the case never reached comes back unrated and must not count against a short case.
- */
-export function overallIsEarned(grounded: number, claimed: number): boolean {
-  return claimed > 0 && grounded * 2 > claimed;
-}
-
 /** Accepts the model's feedback only in the shape the case log can take, and only ratings that rest on a quote of what the student wrote. */
 export function parseFeedback(text: string, state: SessionState): Feedback | null {
   let raw: unknown;
@@ -1692,7 +1693,21 @@ async function finishCase(deps: LiveDeps, userId: string, sessionId: string, mut
     feedback = null;
   }
   if (!feedback) return { status: 'failed', message: 'The feedback could not be written just now. Your answers are saved: try again.' };
-  const kept = feedback;
-  const done = await mutate((st) => (st.feedback ? st : { ...st, feedback: kept, state: addUsage(st.state, fed) }));
+
+  // How they said it, asked for only once there is feedback to put it beside. It is never retried and costs no feedback attempt: if it
+  // throws, refuses or does not parse, the member sees exactly the debrief they would have seen without it (issue #257).
+  let delivery = emptyDelivery();
+  let delivered: Partial<Omit<Usage, 'calls'>> | undefined;
+  try {
+    const answer = await deps.ask(deliveryRequest(sol, counted.state));
+    delivered = answer.usage;
+    if (answer.stopReason !== 'refusal') delivery = parseDelivery(answer.text, counted.state) ?? emptyDelivery();
+  } catch {
+    delivery = emptyDelivery();
+  }
+
+  const kept: Feedback = { ...feedback, delivery };
+  // One save for both strands, and the tokens of both calls, so the real cost of a case can still be read back.
+  const done = await mutate((st) => (st.feedback ? st : { ...st, feedback: kept, state: addUsage(addUsage(st.state, fed), delivered) }));
   return typeof done === 'string' ? refuse(done) : { status: 'ok', view: view(done) };
 }

@@ -122,6 +122,14 @@ export const SKILLS: { key: SkillKey; label: string }[] = [
   { key: 'recommendation', label: 'Recommendation' },
 ];
 
+/**
+ * The values of the eight MCG skills, and only those. A case's `skills` object may carry a key that is not a skill of the log (the
+ * live case's delivery rating), so anything that counts ratings or reads feedback goes through here instead of walking the object.
+ */
+export function mcgSkillValues<T>(skills: Partial<Record<SkillKey, T>>): T[] {
+  return SKILLS.map((s) => skills[s.key]).filter((v): v is T => v !== undefined);
+}
+
 /** Dashboard categories: the template's skills with both behavioral fields combined. */
 export type SkillGroupKey =
   | 'behavioral'

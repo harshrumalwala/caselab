@@ -1152,6 +1152,31 @@ Four things it leaves rough, and a fifth kept as a note because it is resolved; 
   making the twin model the `listed` requirement could move existing tests that read your own shared cases while unlisted, and nobody
   has checked which.
 
+## How you said it: the second feedback call (issue #257, 2026-12-13)
+
+Built, tested and merged with nothing of it seen against a real model. What is open:
+
+- **Not deployed, and not measured.** `supabase/functions/**` is live only after `npx supabase functions deploy live-case`, so no
+  member gets the delivery strand until the owner deploys it. Two numbers the issue asks for can only come from a run against the
+  deployed function and are therefore still unknown: **the added wall-clock time** between the end of a case and the debrief
+  appearing (the two Sonnet calls run one after the other inside `finishCase`), and **the real added cost** read from
+  `live_case_sessions.state -> 'usage'`. The arithmetic in the issue says about +0.4 cents a case against a measured 3 cents; that is
+  list prices and measured sizes, not a reading. If the wait turns out to be bad, the pre-approved fix is to save the correctness
+  feedback first so the debrief paints and the delivery in a second save; the code today makes one save for both.
+- **Nothing has confirmed the delivery response is not a max-tokens stop.** `maxTokens: 2000` is derived from the parser's own caps
+  (about 850 tokens kept), not from a measured response. A truncated response simply does not parse, and the member sees the debrief
+  with no card, so the failure is quiet by design — which also means it would be invisible without looking at a transcript.
+- **The run-up-opener list is a guess at what members write.** It is one-way, like `madeAStep`: it can say a part opened with a
+  run-up and can never say it opened with the answer, so a miss costs the model a hint and never the member a mark. Which openers
+  real members actually use has not been read off anything.
+- **The four dimension labels exist twice.** `DIMENSION_LABEL` in `supabase/functions/_shared/liveDelivery.ts` (for the prompt) and
+  `DELIVERY_LABEL` in `src/domain/liveCase.ts` (for the screen). The screen cannot import the first, because that module holds the
+  delivery prompts and none of the prompts ship to the browser. Four strings, in step by hand.
+- **`cases.skills` now really does carry a key that is not one of the eight.** Six places walked the container rather than the
+  log's eight skills; all six go through `mcgSkillValues` (`src/domain/constants.ts`) or name the keys, and `CaseSkills`
+  (`src/domain/types.ts`) is the type that says the container is wider than the eight. The next `Object.values(c.skills)` written
+  anywhere will be wrong again, and only the XP test and the allow-list database test would catch it.
+
 ## Unverified user-side checks left open
 
 - Whether the "someone said yes" notification email arrives (the owner confirmed the sign-up email flow; whether the "asked you" request email was checked is not known).

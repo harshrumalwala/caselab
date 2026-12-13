@@ -1,4 +1,4 @@
-import { MAIN_CASE_TYPES, SKILL_GROUPS, type CaseType } from './constants';
+import { MAIN_CASE_TYPES, SKILL_GROUPS, mcgSkillValues, type CaseType } from './constants';
 import { weekStartISO } from './dates';
 import { questTotals } from './quests';
 import { caseSkillValue, canonicalIndustry, mean, sortAsc } from './stats';
@@ -49,8 +49,10 @@ export function caseXp(c: CaseRecord): number {
   const r = XP_RULES;
   let xp = r.logged;
   if (c.overall !== null) xp += r.overall;
-  xp += r.perSkill * Object.values(c.skills).filter((s) => s.rating !== null).length;
-  const wroteFeedback = c.overallFeedback.trim() !== '' || Object.values(c.skills).some((s) => s.feedback.trim() !== '');
+  // The eight skills of the log by name, not whatever the column happens to hold: a live case leaves a delivery rating there, and XP
+  // is calibrated against the eight (issue #257).
+  xp += r.perSkill * mcgSkillValues(c.skills).filter((s) => s.rating !== null).length;
+  const wroteFeedback = c.overallFeedback.trim() !== '' || mcgSkillValues(c.skills).some((s) => s.feedback.trim() !== '');
   if (wroteFeedback) xp += r.feedback;
   if (c.concepts.trim() !== '') xp += r.concept;
   if (c.improvementArea) xp += r.improvementTag;
