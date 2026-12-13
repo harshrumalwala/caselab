@@ -89,11 +89,8 @@ Key mechanics worth knowing:
 - **Edge Function auth.** `notify-request` and `live-case` have `verify_jwt = false` in `supabase/config.toml` because the gateway
   check cannot read this project's ES256 tokens; each function checks the caller itself with `auth.getUser`. Keep that check in place.
 - **Live case.** `supabase/functions/_shared/liveCase.ts` holds the clock, stages, modes (`practice | interview | learning`), hint
-  ladder and gating as plain tested functions, and the rules both feedback strands share: `norm`, `overallIsEarned` and
-  `groundedSpan`, which cuts the quote shown to the member out of their own writing (`liveDelivery.ts` had it first and re-exports
-  it). `liveCaseCoach.ts` builds what the model may see (a reply never sees the next exhibit or
-  the recommendation) and validates feedback; `liveDelivery.ts` judges how it was said, knowing nothing of the answer; the model only
-  writes words. Replies use Haiku 5.5, feedback uses Sonnet 5.5.
+  ladder and gating as plain tested functions; `liveCaseCoach.ts` builds what the model may see (a reply never sees the next exhibit or
+  the recommendation) and validates feedback; the model only writes words. Replies use Haiku 5.5, feedback uses Sonnet 5.5.
 
 ## Conventions we have followed
 
