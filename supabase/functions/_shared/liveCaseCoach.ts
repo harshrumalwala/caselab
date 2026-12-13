@@ -51,7 +51,7 @@ import {
   type Submission,
   type Usage,
 } from './liveCase.ts';
-import { deliveryRequest, emptyDelivery, parseDelivery, type Delivery } from './liveDelivery.ts';
+import { deliveryRequest, emptyDelivery, hasWritingToJudge, parseDelivery, type Delivery } from './liveDelivery.ts';
 
 /** The rule that keeps a rating for the whole case only where the quotes under it hold up. Defined in liveCase.ts; both strands use it. */
 export { overallIsEarned };
@@ -1533,7 +1533,7 @@ export type LiveAction =
   | { type: 'resume'; sessionId?: string }
   | { type: 'ready'; sessionId: string }
   | { type: 'submit'; sessionId: string; text: string }
-  | { type: 'say'; sessionId: string; text: string }
+  | { type: 'say'; sessionId: string; text: string; voice?: boolean }
   | { type: 'draft'; sessionId: string; key: DraftKey; text: string }
   | { type: 'scratch'; sessionId: string; text: string }
   | { type: 'next'; sessionId: string }
@@ -1649,7 +1649,7 @@ export async function handleLive(userId: string, action: LiveAction, deps: LiveD
       return sayOk(r);
     }
     case 'say':
-      return converse(deps, userId, sessionId, action.text, refuse);
+      return converse(deps, userId, sessionId, action.text, refuse, action.voice === true);
     case 'finish':
       return finishCase(deps, userId, sessionId, mutate, refuse);
   }
@@ -1699,7 +1699,7 @@ function applyTurn(st: StoredSession, turn: Turn, kind: TurnKind, now: number, h
   return coachSays(s, turn.message, now);
 }
 
-async function converse(deps: LiveDeps, userId: string, sessionId: string, text: string, refuse: Refuse): Promise<LiveResponse> {
+async function converse(deps: LiveDeps, userId: string, sessionId: string, text: string, refuse: Refuse, voice = false): Promise<LiveResponse> {
   const loaded0 = await deps.getSession(userId, sessionId);
   if (!loaded0) return refuse('That live case was not found.');
   const stored0 = await settleStored(deps, loaded0);
@@ -1722,7 +1722,7 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
     if (!cur) return refuse('That live case was not found.');
     const now = deps.now();
     const st = await settleStored(deps, cur, false);
-    const r = userSays(st.state, text, now);
+    const r = userSays(st.state, text, now, voice);
     if (!r.ok) return refuse(r.reason, toView(st, sol, c.info, now));
     const next: StoredSession = { ...st, state: r.state, actions: st.actions + 1, llmCalls: st.llmCalls + 1, version: cur.version + 1 };
     if (await deps.saveSession(next, cur.version)) saved = next;
@@ -1801,14 +1801,17 @@ async function finishCase(deps: LiveDeps, userId: string, sessionId: string, mut
 
   // How they said it, asked for only once there is feedback to put it beside. It is never retried and costs no feedback attempt: if it
   // throws, refuses or does not parse, the member sees exactly the debrief they would have seen without it (issue #257).
+  // A case the member spoke every judged word of has nothing typed to read, so the call is not made at all (issue #272).
   let delivery = emptyDelivery();
   let delivered: Partial<Omit<Usage, 'calls'>> | undefined;
-  try {
-    const answer = await deps.ask(deliveryRequest(sol, counted.state));
-    delivered = answer.usage;
-    if (answer.stopReason !== 'refusal') delivery = parseDelivery(answer.text, counted.state) ?? emptyDelivery();
-  } catch {
-    delivery = emptyDelivery();
+  if (hasWritingToJudge(counted.state)) {
+    try {
+      const answer = await deps.ask(deliveryRequest(sol, counted.state));
+      delivered = answer.usage;
+      if (answer.stopReason !== 'refusal') delivery = parseDelivery(answer.text, counted.state) ?? emptyDelivery();
+    } catch {
+      delivery = emptyDelivery();
+    }
   }
 
   const kept: Feedback = { ...feedback, delivery };

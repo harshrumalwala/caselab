@@ -42,9 +42,11 @@ function readAction(b: Record<string, unknown>): LiveAction | null {
     case 'finish':
       return isId(b.sessionId) ? { type: b.type, sessionId: b.sessionId } : null;
     case 'submit':
-    case 'say':
     case 'scratch':
       return isId(b.sessionId) && isText(b.text) ? { type: b.type, sessionId: b.sessionId, text: b.text } : null;
+    case 'say':
+      // `voice` says the member spoke it: the only thing it changes is that the delivery strand leaves it out (issue #272).
+      return isId(b.sessionId) && isText(b.text) ? { type: 'say', sessionId: b.sessionId, text: b.text, voice: b.voice === true } : null;
     case 'draft':
       return isId(b.sessionId) && isText(b.text) && DRAFTS.some((k) => k === b.key) ? { type: 'draft', sessionId: b.sessionId, key: b.key as (typeof DRAFTS)[number], text: b.text } : null;
     case 'logged':

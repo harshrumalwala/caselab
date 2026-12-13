@@ -1225,11 +1225,48 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
   (`src/domain/types.ts`) is the type that says the container is wider than the eight. The next `Object.values(c.skills)` written
   anywhere will be wrong again, and only the XP test and the allow-list database test would catch it.
 
+## Speaking into a live case (issue #272, 2026-12-13)
+
+Built, tested and merged; **never used in a real browser**. That is the headline, and it was the issue's own criterion 23.
+
+- **Every test of the microphone runs against a fake.** jsdom has no `SpeechRecognition` at all, so `src/test/fakeSpeech.ts` stands in
+  for it everywhere, and `src/data/speech.test.ts` drives the adapter with a stand-in constructor rather than a browser. What the fake
+  cannot show: whether words actually arrive from a real microphone, what Chrome's own permission and download prompts look like beside
+  our copy, whether `stop()` really delivers a last result inside the 1.5-second wait the teardown gives it, and whether a machine with
+  the pack already installed ever reaches the "Download it" line. The repo has twice shipped defects a green suite could not see
+  (#241, #242). **The check the issue asks for — a real browser, a real microphone, interview mode, both surfaces, a machine with the
+  pack and one without, a refused download, 1440 and 375, light and dark — has not been done by anyone.**
+- **`available()` is read only as "is there a path here".** MDN says a browser reports `downloadable` even for an installed pack until
+  the site has called `install()` for that language, so the screen never branches on it to decide whether to offer a download. The flow
+  taken instead: press, start, and only if the start fails with `service-not-allowed` does the box offer **Download it**, which calls
+  `install()` from that second press. A member who already has the pack therefore never sees the download line; a member who does not
+  presses twice. The alternative — `install()` on the first press every time, which resolves immediately for an installed pack — was
+  not taken because it downloads before saying anything. Nobody has watched either flow in a browser.
+- **Which browsers have on-device recognition is not known and is deliberately not written down.** The code asks `available()` at
+  runtime, and where the answer is `unavailable` there is no microphone and nothing said about it. No browser-support list exists in
+  the app or in these documents, and none should be written from memory.
+- **The silence timeout (60s) and the teardown wait (1,500ms) are judgements, not measurements.** `SILENCE_MS` and `TAIL_WAIT_MS` in
+  `src/features/live/useDictation.ts`. A browser may also end recognition itself on its own `no-speech` timeout well before 60 seconds,
+  which the screen treats as a quiet stop (the button goes back to Speak and nothing is said); how often that happens in practice is
+  unmeasured.
+- **Recognition is `en-US`, fixed.** There is no language picker and no use of the page language.
+- **The delivery exclusion is structural, and only as good as the flag.** `writingBySurface` drops a message with `voice: true`, so a
+  transcript cannot reach the judge. The flag is set by the browser when any recognised word went into that message, so a message the
+  member spoke and then edited heavily is still treated as spoken and is still left out — deliberately the safe side, and it means a
+  member who speaks everything gets no delivery strand at all on that case.
+- **The Edge Function must be deployed.** `_shared/liveCase.ts`, `_shared/liveCaseCoach.ts`, `_shared/liveDelivery.ts` and
+  `live-case/index.ts` all changed, so until `npx supabase functions deploy live-case` runs, a spoken message reaches the old function,
+  which ignores the `voice` field — the message is then judged as writing by the delivery strand. Sessions already running keep their
+  old plan, so it must be checked with a new case.
+
 ## Unverified user-side checks left open
 
 - Whether the "someone said yes" notification email arrives (the owner confirmed the sign-up email flow; whether the "asked you" request email was checked is not known).
 - The first real Bucket read on the owner's own feedback (needs written feedback on at least three of their cases).
 - Whether Learning mode works end to end on the live site (see above).
+- **The microphone in the live case has never been used in a browser** (issue #272, 2026-12-13): no words have arrived from a real
+  microphone, the language-pack download has never been seen, and permission-denied has never been refused by a person. See the
+  section above for the whole list.
 
 ## Process
 

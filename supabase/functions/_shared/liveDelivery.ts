@@ -90,9 +90,14 @@ export const MAX_NOTES = 4;
  * purpose and is not here, exactly as it is not in the written record.
  *
  * The starting direction is a message *and* a submission; it is taken from the submission, so it is counted once.
+ *
+ * A message the member spoke is not here at all (issue #272). This strand measures punctuation, openings and sentence length and
+ * quotes the member word for word, and a transcript is not the words they chose: leaving spoken pieces out here is what makes a
+ * delivery quote, rating, note or measured fact on a transcript impossible rather than something to catch afterwards. A session saved
+ * before speech existed carries no flag and is all typed.
  */
 export function writingBySurface(state: SessionState): Record<DeliverySurface, string[]> {
-  const says = (stage: string) => state.messages.filter((m) => m.from === 'user' && m.stage === stage).map((m) => m.text);
+  const says = (stage: string) => state.messages.filter((m) => m.from === 'user' && m.stage === stage && !m.voice).map((m) => m.text);
   const handed = (kind: string) => state.submissions.filter((s) => s.kind === kind).map((s) => s.text);
   return {
     prompt: says('prompt'),
@@ -108,6 +113,9 @@ export const writingPieces = (state: SessionState): string[] => Object.values(wr
 
 /** Everything the member wrote, as one text. A quote the member reads is always a span of this, exactly as they typed it. */
 export const memberWriting = (state: SessionState): string => writingPieces(state).join('\n');
+
+/** Whether there is anything to judge how it was said: a case the member spoke every word of has nothing typed to read, and is not asked about. */
+export const hasWritingToJudge = (state: SessionState): boolean => writingPieces(state).some((p) => p.trim().length > 0);
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The measured facts (code, never the model)
