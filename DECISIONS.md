@@ -1512,7 +1512,7 @@ reload rather than by toggling the class, because the class trick produced a fal
 five with the rating removed and nothing else changed: 1,671 XP, level 10. That closes by observation the trap that `Object.values(c.skills)`
 in `progress.ts` would have paid XP for a ninth key.
 
-**What is still not seen, and must not be recorded as seen.** The **"How you said it" debrief card** — the one a member reads first. It
+**What was still not seen when this was written, and has since been seen (below).** The **"How you said it" debrief card** — the one a member reads first. It
 renders only from a finished live session, which demo mode has none of, so this pass could not reach it. The brace fix is proven in the
 deployed source and in tests but has not been watched render on a real debrief. And the added wall-clock wait the second call puts before
 the debrief remains an estimate of 8-10 seconds.
@@ -1587,3 +1587,24 @@ only the parsed object — so nothing here is proof about a rate.
    reading. Storing the raw text would have answered it in one look, and is worth doing before the next pilot.
 4. **A test of live behaviour has to name the commit it ran on.** Two replays of the same question reached opposite answers an hour
    apart, purely because a fix landed between them. Neither was wrong; the pair is unreadable without the commit.
+
+### The debrief card, seen at last — and what the pass does not prove (2026-12-13)
+
+The last unseen surface on this chain is closed. The **"How you said it"** card renders at desktop (961×450) and at 375 in dark mode
+(343 wide at x=16, 803 tall), with **no stray brace on any quote**, 0 clipped elements, no horizontal scroll, the established
+`You wrote: “…”` pattern, and quote text at `rgb(157,150,142)` on `rgb(27,26,24)` — comfortably readable. The 803px mobile height is
+three notes stacked and scrolls normally.
+
+Reached the same way as the Improvement block: demo mode plus three marked temporary edits — the `ProfileGate` bypass, the demo guard
+on the live screen, and a finished-case fixture as the initial view. **The fixture was built from the real run-2 debrief with every
+scrap of the book stripped out** — no prompt, no exhibits, no coach words, only the candidate's own writing and the real delivery
+object. All three files were afterwards confirmed byte-identical to `origin/main` by `git hash-object`, no `TEMP-BROWSER-CHECK` marker
+survives anywhere in `src/`, and the fixture is deleted. Verified independently before this was written.
+
+**What the pass proves is the layout, and not the content.** The notes list was populated from run 1's three real notes *deliberately*,
+so that the list would be exercised at all. **No real post-fix run has yet produced notes on a screen**, and this record must not be
+read as saying one did. That question is #267.
+
+**One refinement to the run-2 finding, for exactness.** The output-token counts show the model wrote *substantially* fewer notes, which
+is enough to rule out "the gate ate them all". They cannot strictly exclude that it wrote one or two and #264 took those. **Dominant
+cause, not sole cause.**
