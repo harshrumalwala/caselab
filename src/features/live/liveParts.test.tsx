@@ -784,6 +784,20 @@ describe('speaking into a live case chat box', () => {
     expect(screen.queryByText(DICTATION_COPY.pack)).not.toBeInTheDocument();
   });
 
+  it('says the pack is downloading while it downloads, and nothing more than that', async () => {
+    const b = box({ speech: fakeSpeech({ installs: 'waits' }) });
+    await userEvent.click(await micOn());
+    act(() => b.speech.fail('no-pack'));
+    await userEvent.click(screen.getByRole('button', { name: /Download it/ }));
+    expect(screen.getByText(DICTATION_COPY.downloading)).toBeInTheDocument();
+    expect(screen.queryByText(DICTATION_COPY.pack)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Downloading the language pack/ })).toBeDisabled();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument(); // the browser reports no progress, so none is invented
+    await act(async () => b.speech.finishInstall(true));
+    expect(screen.queryByText(DICTATION_COPY.downloading)).not.toBeInTheDocument();
+    expect(b.speech.started).toBe(2); // the pack is there now, so it listens
+  });
+
   it('leaves the box as it was, with no microphone and nothing said, when the pack will not install', async () => {
     for (const installs of [false, 'rejects'] as const) {
       const b = box({ speech: fakeSpeech({ installs }) });
@@ -793,6 +807,7 @@ describe('speaking into a live case chat box', () => {
       await userEvent.click(screen.getByRole('button', { name: /Download it/ }));
       await waitFor(() => expect(screen.queryByRole('button', { name: /microphone|Download it/i })).not.toBeInTheDocument());
       expect(screen.queryByText(/language pack/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(DICTATION_COPY.downloading)).not.toBeInTheDocument(); // not left saying it is still downloading
       expect(typing()).toHaveValue('half a question');
       cleanup();
     }

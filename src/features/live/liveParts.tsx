@@ -307,6 +307,7 @@ export function ChatInput({
         {dictation.status === 'listening' ? 'Microphone on.' : ''}
       </p>
       {dictation.status === 'needs-pack' && <p className="text-xs text-muted">{DICTATION_COPY.pack}</p>}
+      {dictation.status === 'installing' && <p className="text-xs text-muted">{DICTATION_COPY.downloading}</p>}
       {dictation.problem && <p className="text-xs font-medium text-bad-text">{dictation.problem}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">{extra}</div>

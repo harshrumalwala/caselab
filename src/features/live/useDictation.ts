@@ -13,6 +13,7 @@ export const DICTATION_COPY = {
   noMicrophone: 'No microphone found.',
   stopped: 'The microphone stopped.',
   pack: 'A one-time language pack keeps your voice on this device.',
+  downloading: 'Downloading the one-time language pack.',
 };
 
 /** Off, listening, or waiting on the one-time language pack. */
@@ -123,11 +124,18 @@ export function useDictation({ speech, onText, onTail }: { speech?: SpeechApi | 
         .install(DICTATION_LANG)
         .then((ok) => {
           if (gone.current) return;
-          if (ok) begin();
-          else setShown(false); // the pack will not install, so there is no microphone here and nothing to say about it
+          if (ok) {
+            begin();
+            return;
+          }
+          // The pack will not install, so there is no microphone here and nothing to say about it.
+          setStatus('off');
+          setShown(false);
         })
         .catch(() => {
-          if (!gone.current) setShown(false);
+          if (gone.current) return;
+          setStatus('off');
+          setShown(false);
         });
       return;
     }

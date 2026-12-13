@@ -1527,6 +1527,18 @@ which all looked correct.
 **The rule: check `git status` before reporting a document as updated.** "Written" and "recorded" are different claims, and this file is
 worth nothing to the next session if it only exists in one working tree.
 
+**And the same gap again, a third time, in a third shape (2026-12-13).** The two above were a document written and never committed, and
+issue #261 built and pushed with no pull request opened. The third was issue #272's last two fixes: a developer made them, the run
+ended, and the edits sat **uncommitted in a worktree** — `.claude/worktrees/agent-aef5d4e8b0571b776`, HEAD still at `8d417cf`, four
+modified files, `origin` unchanged. The green CI everyone was waiting on belonged to the commit *before* the fix, and the preview the
+owner was about to test did not contain it. Nobody had done anything wrong with the code; the work was good and the tests were right.
+
+What makes this one different from the first two is where the work was hiding. `git status` in the main checkout says nothing about a
+worktree, so the rule written for the first two does not reach it. **The extension: a run that ends with work outstanding must say in
+its report exactly where that work is — branch, worktree path, and committed or not.** "The developer is working on it" is not a
+location. A handover that cannot be followed without reconstructing it is the same failure as a document that was never committed, and
+this project has now paid for it three times.
+
 ### The second pilot run, and the replay that stopped a wrong rollback (2026-12-13)
 
 A second owner-approved run ($0.0445, same case, same mode, **byte-identical candidate writing** to the first) was run after #259 and

@@ -5,8 +5,8 @@ import type { SpeechApi, SpeechAvailability, SpeechHandlers, SpeechProblem } fro
 export interface FakeSpeech extends SpeechApi {
   /** What `available()` answers. */
   availability: SpeechAvailability;
-  /** What `install()` does: resolves true, resolves false, or rejects. */
-  installs: true | false | 'rejects';
+  /** What `install()` does: resolves true, resolves false, rejects, or waits for `finishInstall`. */
+  installs: true | false | 'rejects' | 'waits';
   readonly started: number;
   readonly stopped: number;
   readonly aborted: number;
@@ -21,10 +21,13 @@ export interface FakeSpeech extends SpeechApi {
   fail(problem: SpeechProblem): void;
   /** It stopped on its own. */
   end(): void;
+  /** Settles a download that was left waiting. */
+  finishInstall(ok: boolean): void;
 }
 
 export function fakeSpeech(over: Partial<Pick<FakeSpeech, 'availability' | 'installs'>> = {}): FakeSpeech {
   let handlers: SpeechHandlers | null = null;
+  let waiting: ((ok: boolean) => void) | null = null;
   const counts = { started: 0, stopped: 0, aborted: 0, installed: 0 };
   return {
     availability: over.availability ?? 'downloadable',
@@ -49,7 +52,9 @@ export function fakeSpeech(over: Partial<Pick<FakeSpeech, 'availability' | 'inst
     },
     install() {
       counts.installed += 1;
-      return this.installs === 'rejects' ? Promise.reject(new Error('no')) : Promise.resolve(this.installs);
+      if (this.installs === 'rejects') return Promise.reject(new Error('no'));
+      if (this.installs === 'waits') return new Promise<boolean>((resolve) => (waiting = resolve));
+      return Promise.resolve(this.installs);
     },
     start(_lang, h) {
       counts.started += 1;
@@ -77,6 +82,11 @@ export function fakeSpeech(over: Partial<Pick<FakeSpeech, 'availability' | 'inst
       const h = handlers;
       handlers = null;
       h?.onEnd();
+    },
+    finishInstall(ok) {
+      const settle = waiting;
+      waiting = null;
+      settle?.(ok);
     },
   };
 }
