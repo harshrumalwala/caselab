@@ -1183,10 +1183,12 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
   deliberately left alone**: `parseFeedback` there still writes `evidence: grounded ? evidence : ''`, the model's own string, so a
   skill quote on the correctness side can still carry whatever the model appended. Nothing has reported one, and changing that gate
   was out of scope of #259; the span finder (`groundedSpan`) is exported and would drop straight in.
-- **Two small things the span rule costs.** (1) A span runs from the first character `norm` keeps to the last, so a quote the model
-  ended on a colon or a question mark is stored ending on the word before it (a full stop is `norm`'s own and survives). (2) An
-  evidence string that normalises to nothing (`'!!!!!!'`) used to pass the gate, because `''.includes('')` is true, and is now
-  dropped. Both are deliberate and pinned by tests in `src/data/liveDelivery.test.ts`.
+- **Two small things the span rule costs.** (1) A span runs from the first character `norm` keeps to the last, and then over any
+  `?` or `!` written straight after it, so a quoted clarifying question keeps its question mark and a quoted sentence keeps its
+  full stop (`norm`'s own). Any other mark the model's quote ended on — a colon, a comma, a closing bracket — is not carried, and
+  the span ends on the last word. The two-character extension is deliberately closed: widening it to "any punctuation" would hand
+  back trailing commas and unbalanced brackets. (2) An evidence string that normalises to nothing (`'!!!!!!'`) used to pass the
+  gate, because `''.includes('')` is true, and is now dropped. Both are pinned by tests in `src/data/liveDelivery.test.ts`.
 - **The index map is a second expression of `norm`'s rule.** `indexWriting` rebuilds the normalised text character by character so
   it can record the raw span behind each character; `norm` itself is a three-step regex and could not be asked where a match came
   from. They are held together two ways — a test that asserts `indexWriting(s).text === norm(s)` over a battery of awkward strings,

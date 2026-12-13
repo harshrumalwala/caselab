@@ -528,10 +528,10 @@ describe('the quote a member reads is cut out of their own writing', () => {
     expect(DELIVERY_DIMENSIONS.map((k) => clean.dimensions[k].rating)).toEqual([2, 3, 3, 4]);
     expect(clean.rating).toBe(3);
     expect(clean).toEqual(braced); // the brace changed nothing but the words the member reads
-    // A span runs from the first character `norm` keeps to the last, so a quote the model ended on a colon ends on the word before it.
+    // Every quote still says the same thing, word for word, whichever way the model punctuated its copy.
     for (const d of verbatim.dimensions) {
       const stored = clean.dimensions[d.key as (typeof DELIVERY_DIMENSIONS)[number]].evidence;
-      expect(d.evidence, stored).toContain(stored);
+      expect(memberWriting(state)).toContain(stored);
       expect(norm(stored)).toBe(norm(d.evidence));
     }
   });
@@ -541,6 +541,20 @@ describe('the quote a member reads is cut out of their own writing', () => {
     const d = onlyDimension('signposted', 3, "I'd like to check three things before I structure this. First, on the profit measure:", state);
     expect(d.dimensions.signposted.evidence).toBe("I'd like to check three things before I structure this. First, on the profit measure");
     expect(memberWriting(state)).toContain(d.dimensions.signposted.evidence);
+  });
+
+  it('gives a clarifying question back with its question mark, whether or not the model quoted one', () => {
+    const state = pilotState();
+    const asked = 'is that absolute gross profit dollars, or margin as a percentage of sales';
+    expect(onlyDimension('signposted', 3, asked, state).dimensions.signposted.evidence).toBe(asked + '?');
+    expect(onlyDimension('signposted', 3, asked + '?', state).dimensions.signposted.evidence).toBe(asked + '?');
+    expect(memberWriting(state)).toContain(asked + '?');
+  });
+
+  it('carries a question mark and an exclamation mark off the end of a span, and nothing else', () => {
+    expect(groundedSpan('are we sure about that', ['Are we sure about that?! Here is why.'])).toBe('Are we sure about that?!');
+    expect(groundedSpan('of the 400 stores', ['of the 400 stores, how many are new?'])).toBe('of the 400 stores');
+    expect(groundedSpan('the suburban ones', ['(the suburban ones) lose money'])).toBe('the suburban ones');
   });
 
   it('indexes the writing exactly as `norm` reads it, so the map and the gate cannot drift apart', () => {

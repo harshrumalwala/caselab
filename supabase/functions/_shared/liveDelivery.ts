@@ -371,10 +371,15 @@ function spanIn(evidence: string, pieces: readonly Indexed[]): string | null {
   for (const piece of pieces) {
     const at = piece.text.indexOf(needle);
     if (at < 0) continue;
-    const span = piece.raw.slice(piece.from[at], piece.to[at + needle.length - 1]);
-    // Checked back against the real `norm` rather than trusted: if the map ever disagreed with it, the quote is dropped, never shown wrong.
+    let end = piece.to[at + needle.length - 1];
+    // `norm` keeps neither mark, and one of the five surfaces is the member's own clarifying questions: a quote from it handed back
+    // without its question mark is not the thing they wrote. Two characters and no others, so nothing else can follow the span in.
+    while (end < piece.raw.length && (piece.raw[end] === '?' || piece.raw[end] === '!')) end++;
+    const span = piece.raw.slice(piece.from[at], end);
+    // Checked back against the real `norm` rather than trusted: if the map ever disagreed with it, the quote is dropped, never shown
+    // wrong. A trailing `?` or `!` normalises away, so the check reads the same either way.
     if (norm(span) !== needle) continue;
-    // The span begins and ends on a character `norm` keeps, so only the cut can leave whitespace dangling.
+    // The span begins and ends on a character the member typed, never on whitespace, so only the cut can leave any dangling.
     const cut = span.slice(0, MAX_EVIDENCE).trim();
     if (cut) return cut;
   }
@@ -385,8 +390,9 @@ function spanIn(evidence: string, pieces: readonly Indexed[]): string | null {
  * The span of the member's own writing a quote stands on, or null when the quote is not theirs. The test is `norm`'s, unchanged:
  * spacing, punctuation and capitals need not match. What comes back is the raw text, so what is stored is what they typed.
  *
- * The span runs from the first character `norm` keeps to the last, so a quote the model ended on a colon or a question mark ends on
- * the word before it. A full stop is `norm`'s own, so a quoted sentence keeps it.
+ * The span runs from the first character `norm` keeps to the last, and then over any `?` or `!` the member wrote straight after it,
+ * so a quoted question keeps its question mark. A full stop is `norm`'s own, so a quoted sentence keeps that. Any other mark the
+ * model's quote ended on — a colon, a comma, a bracket — is not carried: the span ends on the last word of the quote.
  *
  * One piece at a time, never the pieces joined: a span running out of the end of one and into the start of the next would hand back
  * as one quote two things written at different moments.
