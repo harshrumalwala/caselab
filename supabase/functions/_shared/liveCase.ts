@@ -1289,10 +1289,7 @@ export function indexWriting(raw: string): Indexed {
   return { raw, text: text.join(''), from, to };
 }
 
-export function spanIn(evidence: string, pieces: readonly Indexed[]): string | null {
-  if (evidence.length < MIN_EVIDENCE) return null;
-  const needle = norm(evidence);
-  if (!needle) return null;
+function spanOf(needle: string, pieces: readonly Indexed[]): string | null {
   for (const piece of pieces) {
     const at = piece.text.indexOf(needle);
     if (at < 0) continue;
@@ -1311,13 +1308,58 @@ export function spanIn(evidence: string, pieces: readonly Indexed[]): string | n
   return null;
 }
 
+/** A character `norm` keeps that can sit on the edge of a quote without being one of its words, plus the space one leaves behind. */
+const EDGE = /[.%$\s]/;
+/** How much of that a model's tidying can add to one end: a full stop, a `%.`, an ellipsis typed as three dots. Not a row of them. */
+const MAX_EDGE = 3;
+
+/**
+ * The quote with edge characters taken off, longest first, and never the original. `"$5m in revenue."` is tried as
+ * `"$5m in revenue"` before `"5m in revenue"`, so a `$` or a `%` the member really wrote stays in the span instead of going out
+ * with the full stop the model added. A try with no letter or digit left in it is dropped: a quote stands on words or figures.
+ */
+function edgeTrims(needle: string): string[] {
+  let lead = 0;
+  while (lead < MAX_EDGE && EDGE.test(needle[lead] ?? '')) lead++;
+  let trail = 0;
+  while (trail < MAX_EDGE && EDGE.test(needle[needle.length - 1 - trail] ?? '')) trail++;
+  const tries: string[] = [];
+  for (let l = 0; l <= lead; l++) {
+    for (let t = 0; t <= trail; t++) {
+      if (l === 0 && t === 0) continue;
+      const cut = needle.slice(l, needle.length - t);
+      if (/[a-z0-9]/.test(cut)) tries.push(cut);
+    }
+  }
+  return tries.sort((a, b) => b.length - a.length);
+}
+
+export function spanIn(evidence: string, pieces: readonly Indexed[]): string | null {
+  if (evidence.length < MIN_EVIDENCE) return null;
+  const needle = norm(evidence);
+  if (!needle) return null;
+  const exact = spanOf(needle, pieces);
+  if (exact) return exact;
+  // Nothing matched as it stands. `norm` keeps `.`, `%` and `$`, so a quote the model rounded off with one of them carries a
+  // character the member's writing does not, and the gate dropped it — and the rating with it — where a comma or a question mark
+  // would have matched (issue #264). So the ends of the quote come off and it is tried again. The member's writing is never
+  // touched, and neither is the middle of the quote: a quote whose words differ is a different quote and is still refused.
+  for (const cut of edgeTrims(needle)) {
+    const span = spanOf(cut, pieces);
+    if (span) return span;
+  }
+  return null;
+}
+
 /**
  * The span of the member's own writing a quote stands on, or null when the quote is not theirs. The test is `norm`'s, unchanged:
  * spacing, punctuation and capitals need not match. What comes back is the raw text, so what is stored is what they typed.
  *
  * The span runs from the first character `norm` keeps to the last, and then over any `?` or `!` the member wrote straight after it,
- * so a quoted question keeps its question mark. A full stop is `norm`'s own, so a quoted sentence keeps that. Any other mark the
- * model's quote ended on — a colon, a comma, a bracket — is not carried: the span ends on the last word of the quote.
+ * so a quoted question keeps its question mark. A full stop the member typed is `norm`'s own, so a quoted sentence of theirs keeps
+ * that. Any other mark the model's quote ended on — a colon, a comma, a bracket — is not carried: the span ends on the last word.
+ * A `.`, `%` or `$` on either end of the quote that the member did not write is taken off the quote and the match tried again, so
+ * the sentence the model made of their fragment still stands on their words (issue #264).
  *
  * One piece at a time, never the pieces joined: a span running out of the end of one and into the start of the next would hand back
  * as one quote two things written at different moments. What counts as a piece is the caller's: the delivery strand passes each part

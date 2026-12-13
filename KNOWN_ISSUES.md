@@ -1160,7 +1160,7 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
 
 - **Deployed, and still mostly not measured.** `supabase/functions/**` is live only after `npx supabase functions deploy live-case`;
   that has been done for #257 and the pilot run proves it (a parsed delivery object and `usage.delta.calls = 2`). Any change to this
-  file since, #259 and #261 included, needs the deploy again. Two numbers the issue asks for were not read off that run and are still unknown: **the added wall-clock time** between the end of a case and the debrief
+  file since, #259, #261 and #264 included, needs the deploy again. Two numbers the issue asks for were not read off that run and are still unknown: **the added wall-clock time** between the end of a case and the debrief
   appearing (the two Sonnet calls run one after the other inside `finishCase`), and **the real added cost** read from
   `live_case_sessions.state -> 'usage'`. The arithmetic in the issue says about +0.4 cents a case against a measured 3 cents; that is
   list prices and measured sizes, not a reading. If the wait turns out to be bad, the pre-approved fix is to save the correctness
@@ -1192,11 +1192,19 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
   today, which is a change to who gets rated rather than to whose words are shown. It costs one small oddity — such a span carries
   the `\n` that joined the two, so the debrief shows the two fragments as one line — and a test in
   `src/data/liveCaseCoach.test.ts` pins the whole behaviour so the divergence is visible rather than discovered.
-- **A full stop the model adds to a skill quote still drops the rating** (noticed on #261, 2026-12-13, unchanged by it). `norm`
-  keeps `.` along with `%` and `$`, so "Profit is revenue minus cost." does not match a member who wrote it without the full stop,
-  and the rating goes with the quote. It is the gate being strict rather than wrong, it applies to both strands equally, and the
-  span rule cannot help: the mismatch is in the needle, before any span is found. Nobody has measured how often a real model does
-  it — the one pilot run's six skill quotes were clean — so the size of it is unknown.
+- **A full stop the model adds to a quote no longer drops the rating** (noticed on #261, fixed by issue #264, 2026-12-13). `norm`
+  keeps `.` along with `%` and `$`, so "Profit is revenue minus cost." did not match a member who wrote it without the full stop,
+  and the rating went with the quote — on both strands, and through `overallIsEarned` it could take the rating for the whole case
+  too. A trailing comma or question mark always matched, so which mark the model reached for decided whether a member kept a
+  rating. **The gate dates to `2110e79`, the first live-case commit, and was unchanged on `1b48afe`**: the delivery work did not
+  break quoting, it put the gate under scrutiny and showed it was already fragile in a direction nobody could see. `norm` was
+  deliberately **not** widened (it is load-bearing for both strands and for `indexWriting`, which agrees with it character for
+  character, and `.` is what keeps `3.5` from becoming `3 5`). Instead `spanIn` matches as before and, only on failure, takes up to
+  three `.`, `%`, `$` or space characters off each **end of the quote** and tries again, longest try first so a `%` or `$` the
+  member really wrote stays in the span. The member's writing is never touched and the middle of the quote is never touched, so a
+  changed, dropped or reordered word is still refused — pinned by a battery in `src/data/liveCaseCoach.test.ts` and
+  `src/data/liveDelivery.test.ts` where every refusal sits in the same test as a quote that is kept, so it cannot pass vacuously.
+  How often a real model does it is still unmeasured: the one pilot run's six skill quotes were clean.
 - **Two small things the span rule costs.** (1) A span runs from the first character `norm` keeps to the last, and then over any
   `?` or `!` written straight after it, so a quoted clarifying question keeps its question mark and a quoted sentence keeps its
   full stop (`norm`'s own). Any other mark the model's quote ended on — a colon, a comma, a closing bracket — is not carried, and

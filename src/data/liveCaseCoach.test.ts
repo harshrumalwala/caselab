@@ -865,6 +865,55 @@ describe('reading what comes back', () => {
     });
   });
 
+  // `norm` keeps `.`, `%` and `$`, so a quote the model rounded off with one of them carried a character the student's writing did
+  // not: the match failed and the rating went with it, where a trailing comma or question mark would have been fine (issue #264).
+  // The gate has read this way since the first live-case commit, so this is the original live case being mended, not the delivery
+  // work being undone. The quote is trimmed at its ends and tried again; the student's writing is never touched.
+  describe('a mark the model puts on the end of a quote no longer costs the student the rating', () => {
+    const WRITING = 'Demand, supply, cost\nProfit is revenue minus cost';
+    const read = (skills: unknown[], s: SessionState = state) => parseFeedback(JSON.stringify({ ...GOOD_FEEDBACK, skills }), s)!;
+    const one = (evidence: string, rating: number | null = 4, key = 'framework') => [{ key, rating, feedback: 'x', evidence }];
+
+    it('keeps the rating when the model tidies the fragment into a sentence, and stores the fragment', () => {
+      // The fixture that failed while #261 was being built: the student wrote no full stop, and the model's copy has one.
+      const f = read(one('Profit is revenue minus cost.'));
+      expect(f.skills.framework).toEqual({ rating: 4, feedback: 'x', evidence: 'Profit is revenue minus cost' });
+      expect(WRITING).toContain(f.skills.framework.evidence); // their own span, with none of the model's punctuation on it
+      expect(f.overall.rating).toBe(3); // and the overall rating this one used to take down with it
+    });
+
+    it("refuses a quote whose words are not the student's, full stop or no full stop, and keeps one that is", () => {
+      expect(read(one('Profit is revenue minus cost.')).skills.framework.rating).toBe(4); // the control: here the trim does bite
+      const notTheirs: Array<[string, string]> = [
+        ['a changed word', 'Profit is revenue minus price.'],
+        ['a dropped word', 'Profit is minus cost.'],
+        ['a changed word order', 'Revenue minus cost is profit.'],
+        ['words they never wrote at all', 'Margins are falling in the north.'],
+      ];
+      for (const [what, evidence] of notTheirs) {
+        const f = read(one(evidence));
+        expect(f.skills.framework, what).toEqual({ rating: null, feedback: 'x', evidence: '' });
+        expect(f.overall.rating, what).toBeNull(); // one rating claimed, none grounded
+      }
+      // The same four without the full stop, so it is the words doing the refusing and not the punctuation.
+      for (const [what, evidence] of notTheirs) expect(read(one(evidence.slice(0, -1))).skills.framework.rating, what).toBeNull();
+      // And a quote that is nothing but the characters the trim takes off: there is no word or figure left to stand on.
+      expect(read(one('......')).skills.framework).toEqual({ rating: null, feedback: 'x', evidence: '' });
+    });
+
+    it("leaves a figure's own `%` or `$` in the span, and never reads inside a number", () => {
+      const figures = {
+        messages: [{ from: 'user', text: 'Off-peak is 40% of the week and we lose $5m a year at a margin of 3.5 points' }],
+        submissions: [],
+      } as unknown as SessionState;
+      const quote = (evidence: string) => read(one(evidence), figures).skills.framework.evidence;
+      expect(quote('Off-peak is 40%.')).toBe('Off-peak is 40%'); // the model's full stop goes, the student's per cent sign stays
+      expect(quote('we lose $5m a year.')).toBe('we lose $5m a year');
+      expect(quote('a margin of 3.5 points.')).toBe('a margin of 3.5 points');
+      expect(quote('a margin of 35 points')).toBe(''); // 3.5 is not 35: the middle of a quote is never touched
+    });
+  });
+
   it('rejects feedback with nothing in it, and turns that are not JSON', () => {
     expect(parseFeedback('{}', state)).toBeNull();
     expect(parseFeedback('oops', state)).toBeNull();
