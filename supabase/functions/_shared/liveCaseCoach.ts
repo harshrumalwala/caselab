@@ -37,6 +37,8 @@ import {
   moveOn,
   norm,
   overallIsEarned,
+  groundedSpan,
+  MAX_EVIDENCE,
   pause,
   type Assessment,
   type Beat,
@@ -1374,7 +1376,11 @@ export function parseFeedback(text: string, state: SessionState): Feedback | nul
     return null;
   }
   const o = obj(raw);
-  const theirs = norm(studentText(state));
+  // The whole record as one piece, not one piece per turn: a quote running from the end of one message into the start of the next is
+  // grounded here, where the delivery strand would refuse it (`writingPieces`). That makes this strand the looser of the two, and it
+  // is on purpose (issue #261): grounding by turn would drop ratings that stand today, which is a change to who gets rated, not to
+  // whose words are shown. Tightening it is a separate decision.
+  const theirs = [studentText(state)];
   const skills = Object.fromEntries(SKILL_KEYS.map((k) => [k, { rating: null, feedback: '', evidence: '' }])) as Record<SkillKey, SkillFeedback>;
   let claimed = 0; // rateable skills the model put a 1-5 rating on
   let groundedCount = 0; // of those, the ones that quote the student
@@ -1382,14 +1388,17 @@ export function parseFeedback(text: string, state: SessionState): Feedback | nul
     const e = obj(entry);
     const key = SKILL_KEYS.find((k) => k === e.key);
     if (!key) continue;
-    const evidence = str(e.evidence, 160);
-    const grounded = evidence.length >= 6 && theirs.includes(norm(evidence));
+    // What is stored is cut out of the student's own writing, never the model's copy of it: the model's punctuation cannot reach the
+    // debrief, where this is read back as `You wrote: "…"`. The test is `norm`'s, as before, and the floor and the cap are the same
+    // two numbers both strands use.
+    const quoted = groundedSpan(str(e.evidence, MAX_EVIDENCE), theirs);
+    const grounded = quoted !== null;
     const behavioral = key === 'behavioral1' || key === 'behavioral2';
     if (!behavioral && rating(e.rating) !== null) {
       claimed++;
       if (grounded) groundedCount++;
     }
-    skills[key] = { rating: grounded && !behavioral ? rating(e.rating) : null, feedback: str(e.feedback, 600), evidence: grounded ? evidence : '' };
+    skills[key] = { rating: grounded && !behavioral ? rating(e.rating) : null, feedback: str(e.feedback, 600), evidence: quoted ?? '' };
   }
   const feedback: Feedback = {
     overall: { rating: rating(o.overall_rating), feedback: str(obj(o).overall_feedback, 900) },

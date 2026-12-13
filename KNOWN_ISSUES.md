@@ -1160,7 +1160,7 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
 
 - **Deployed, and still mostly not measured.** `supabase/functions/**` is live only after `npx supabase functions deploy live-case`;
   that has been done for #257 and the pilot run proves it (a parsed delivery object and `usage.delta.calls = 2`). Any change to this
-  file since, #259 included, needs the deploy again. Two numbers the issue asks for were not read off that run and are still unknown: **the added wall-clock time** between the end of a case and the debrief
+  file since, #259 and #261 included, needs the deploy again. Two numbers the issue asks for were not read off that run and are still unknown: **the added wall-clock time** between the end of a case and the debrief
   appearing (the two Sonnet calls run one after the other inside `finishCase`), and **the real added cost** read from
   `live_case_sessions.state -> 'usage'`. The arithmetic in the issue says about +0.4 cents a case against a measured 3 cents; that is
   list prices and measured sizes, not a reading. If the wait turns out to be bad, the pre-approved fix is to save the correctness
@@ -1175,20 +1175,36 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
 - **The four dimension labels exist twice.** `DIMENSION_LABEL` in `supabase/functions/_shared/liveDelivery.ts` (for the prompt) and
   `DELIVERY_LABEL` in `src/domain/liveCase.ts` (for the screen). The screen cannot import the first, because that module holds the
   delivery prompts and none of the prompts ship to the browser. Four strings, in step by hand.
-- **The quote the member reads is now their own text; the correctness strand's is still the model's copy** (issue #259,
-  2026-12-13). The first real-model run put a stray `}` on the end of all four `dimensions` quotes (and on none of the three
-  `notes` quotes), and the gate passed them because `norm` strips punctuation before comparing. `grounded()` in
-  `supabase/functions/_shared/liveDelivery.ts` now hands back the span of `memberWriting(state)` the quote matched, and that is what
-  is stored, so the whole class — braces, smart quotes, ellipses, re-casing — cannot reach the screen. **`liveCaseCoach.ts` was
-  deliberately left alone**: `parseFeedback` there still writes `evidence: grounded ? evidence : ''`, the model's own string, so a
-  skill quote on the correctness side can still carry whatever the model appended. Nothing has reported one, and changing that gate
-  was out of scope of #259; the span finder (`groundedSpan`) is exported and would drop straight in.
+- **Every quote the member reads is now their own text, on both strands** (issues #259 and #261, 2026-12-13). The first real-model
+  run put a stray `}` on the end of all four `dimensions` quotes (and on none of the three `notes` quotes), and the gate passed them
+  because `norm` strips punctuation before comparing. `grounded()` in `supabase/functions/_shared/liveDelivery.ts` hands back the
+  span of `memberWriting(state)` the quote matched, and that is what is stored, so the whole class — braces, smart quotes,
+  ellipses, re-casing — cannot reach the screen. **#259 left `liveCaseCoach.ts` alone and #261 finished it**: `parseFeedback` used
+  to write `evidence: grounded ? evidence : ''`, the model's own string, and now stores the span `groundedSpan` cuts out of
+  `studentText(state)`. That was a latent risk and never an observed fault — the six skill quotes in that same run were all clean,
+  which is a sample of one run, and no member is known to have seen a mangled skill quote.
+- **The two strands ground a quote against differently shaped writing, and the correctness one is looser** (issue #261,
+  2026-12-13). `groundedSpan` takes the member's writing as a list of pieces and never matches across the join, because a span
+  running out of one and into the next hands back two moments' writing as one quote. The delivery strand passes the five parts of
+  the case separately; `parseFeedback` passes `studentText(state)` as a single piece, which is what the old
+  `theirs.includes(norm(evidence))` measured, so a quote that crosses from a message into a submission is grounded there and
+  refused here. Keeping that was deliberate: grounding the correctness strand turn by turn would drop skill ratings that stand
+  today, which is a change to who gets rated rather than to whose words are shown. It costs one small oddity — such a span carries
+  the `\n` that joined the two, so the debrief shows the two fragments as one line — and a test in
+  `src/data/liveCaseCoach.test.ts` pins the whole behaviour so the divergence is visible rather than discovered.
+- **A full stop the model adds to a skill quote still drops the rating** (noticed on #261, 2026-12-13, unchanged by it). `norm`
+  keeps `.` along with `%` and `$`, so "Profit is revenue minus cost." does not match a member who wrote it without the full stop,
+  and the rating goes with the quote. It is the gate being strict rather than wrong, it applies to both strands equally, and the
+  span rule cannot help: the mismatch is in the needle, before any span is found. Nobody has measured how often a real model does
+  it — the one pilot run's six skill quotes were clean — so the size of it is unknown.
 - **Two small things the span rule costs.** (1) A span runs from the first character `norm` keeps to the last, and then over any
   `?` or `!` written straight after it, so a quoted clarifying question keeps its question mark and a quoted sentence keeps its
   full stop (`norm`'s own). Any other mark the model's quote ended on — a colon, a comma, a closing bracket — is not carried, and
   the span ends on the last word. The two-character extension is deliberately closed: widening it to "any punctuation" would hand
-  back trailing commas and unbalanced brackets. (2) An evidence string that normalises to nothing (`'!!!!!!'`) used to pass the
-  gate, because `''.includes('')` is true, and is now dropped. Both are pinned by tests in `src/data/liveDelivery.test.ts`.
+  back trailing commas and unbalanced brackets. (2) An evidence string that normalises to nothing (`'!!!!!!'`, `'??????'`, a row of
+  semicolons or dashes — but not `'......'`, which `norm` keeps) used to pass the gate, because `''.includes('')` is true, and is
+  now dropped on both strands (#261 brought the correctness one over). Both are pinned by tests in
+  `src/data/liveDelivery.test.ts` and `src/data/liveCaseCoach.test.ts`.
 - **The index map is a second expression of `norm`'s rule.** `indexWriting` rebuilds the normalised text character by character so
   it can record the raw span behind each character; `norm` itself is a three-step regex and could not be asked where a match came
   from. They are held together two ways — a test that asserts `indexWriting(s).text === norm(s)` over a battery of awkward strings,

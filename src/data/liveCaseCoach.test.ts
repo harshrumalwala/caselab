@@ -754,6 +754,8 @@ describe('reading what comes back', () => {
   it('accepts a rating that quotes the student, even with different spacing and capitals', () => {
     const f = parseFeedback(JSON.stringify({ ...GOOD_FEEDBACK, skills: [{ key: 'framework', rating: 4, feedback: 'x', evidence: 'profit is  revenue minus COST' }] }), state)!;
     expect(f.skills.framework).toMatchObject({ rating: 4 });
+    // What is kept is the student's spacing and capitals, not the model's: the quote was accepted, the model's copy of it was not.
+    expect(f.skills.framework.evidence).toBe('Profit is revenue minus cost');
     expect(f.overall.rating).toBe(3);
   });
 
@@ -784,6 +786,83 @@ describe('reading what comes back', () => {
     it('keeps it when six are claimed and four grounded', () => expect(overallWith(4)).toBe(3));
     it('keeps it when a short case claims two and both are grounded', () => expect(overallWith(2, 2)).toBe(3));
     it('drops it when the model claims nothing rateable', () => expect(overallWith(0, 0)).toBe(null));
+  });
+
+  // A skill quote is read back to the member on the debrief as `You wrote: "…"`, so it is cut out of their own writing rather than
+  // taken from the model's copy of it (issue #261). Nothing here was ever seen going wrong on a skill quote: the one real run's six
+  // skill quotes were all clean, and the mangling that prompted this landed on the delivery strand (#259). It is a precaution.
+  describe('a skill quote is the student\'s own words, not the model\'s copy of them', () => {
+    /** Exactly what `studentText` builds from the fixture above: the messages and the submissions, joined. */
+    const WRITING = 'Demand, supply, cost\nProfit is revenue minus cost';
+    const read = (skills: unknown[], s: SessionState = state) => parseFeedback(JSON.stringify({ ...GOOD_FEEDBACK, skills }), s)!;
+    const one = (evidence: string, rating: number | null = 4, key = 'framework') => [{ key, rating, feedback: 'x', evidence }];
+
+    it('stores a span of the student\'s writing for every skill, whatever shape the model sent the quote in', () => {
+      const f = read([
+        { key: 'framework', rating: 4, feedback: 'x', evidence: '"Profit is revenue minus cost"' }, // wrapped in quotation marks
+        { key: 'prompt', rating: 3, feedback: 'x', evidence: 'demand, supply, cost' }, // lower-cased
+        { key: 'quant', rating: 4, feedback: 'x', evidence: 'Profit   is revenue minus cost]' }, // respaced, with a bracket on the end
+        { key: 'behavioral1', rating: 4, feedback: 'x', evidence: 'Demand, supply, cost' },
+      ]);
+      const stored = Object.values(f.skills).map((s) => s.evidence).filter(Boolean);
+      expect(stored).toHaveLength(4); // not a vacuous pass: four quotes were kept, and they are what the loop below reads
+      for (const e of stored) expect(WRITING).toContain(e); // the assertion that matters: an exact substring, not "normalises to one"
+    });
+
+    it('keeps the rating and drops a trailing brace the student never typed', () => {
+      // The shape the first real run produced on the delivery strand, where all four dimension quotes came back with a `}` on the
+      // end (issue #259). No skill quote has been seen like this; the point is that it could not reach the member if one were.
+      const f = read(one('Profit is revenue minus cost}'));
+      expect(f.skills.framework).toEqual({ rating: 4, feedback: 'x', evidence: 'Profit is revenue minus cost' });
+      expect(f.overall.rating).toBe(3);
+    });
+
+    it('parses a quote that is already verbatim to the same object as the messy copy of it', () => {
+      const verbatim = read(one('Profit is revenue minus cost'));
+      expect(verbatim.skills.framework).toEqual({ rating: 4, feedback: 'x', evidence: 'Profit is revenue minus cost' });
+      expect(read(one('  PROFIT is revenue minus cost!  '))).toEqual(verbatim);
+    });
+
+    it('still drops the rating and the quote when the student never wrote it', () => {
+      const f = read(one('margins are falling in the north'));
+      expect(f.skills.framework).toEqual({ rating: null, feedback: 'x', evidence: '' });
+      expect(f.overall.rating).toBe(null); // one claimed, none grounded
+    });
+
+    it('still grounds a quote that runs out of one turn and into the next, which the delivery strand would refuse', () => {
+      // Deliberate, and the one place the two strands differ: this strand measures the whole record as one piece, so the span can
+      // cross from a message into a submission. Grounding turn by turn would drop ratings that stand today (issue #261, 3a).
+      const f = read(one('cost Profit is revenue'));
+      expect(f.skills.framework.rating).toBe(4);
+      expect(WRITING).toContain(f.skills.framework.evidence);
+      expect(f.skills.framework.evidence).toContain('\n'); // it really is two moments' writing, kept as the student typed them
+    });
+
+    it('refuses a quote made only of characters the comparison throws away', () => {
+      // `norm` keeps a-z, 0-9, `%`, `$` and `.`, so these normalise to nothing and used to pass the gate on an empty match: the
+      // rating was kept and the punctuation was shown back as the student's words. A row of full stops never did, and is no test.
+      for (const junk of ['??????', '!!!!!!', ';;;;;;', '-- -- --']) {
+        const f = read(one(junk));
+        expect(f.skills.framework, junk).toEqual({ rating: null, feedback: 'x', evidence: '' });
+      }
+    });
+
+    it('keeps the six-character floor and the 160-character cap', () => {
+      expect(read(one('suppl')).skills.framework).toEqual({ rating: null, feedback: 'x', evidence: '' }); // five, and in their writing
+      expect(read(one('supply')).skills.framework).toEqual({ rating: 4, feedback: 'x', evidence: 'supply' });
+
+      const long = `We should open the second site because ${'the off-peak demand is the part that decides this, '.repeat(5)}and the rest follows.`;
+      const wordy = { messages: [{ from: 'user', text: long }], submissions: [] } as unknown as SessionState;
+      const kept = read(one(long), wordy).skills.framework.evidence;
+      expect(kept.length).toBeLessThanOrEqual(160);
+      expect(long).toContain(kept);
+    });
+
+    it('leaves a behavioural skill unrated while still quoting the student, and lets it earn nothing', () => {
+      const f = read(one('profit is revenue minus cost', 4, 'behavioral2'));
+      expect(f.skills.behavioral2).toEqual({ rating: null, feedback: 'x', evidence: 'Profit is revenue minus cost' });
+      expect(f.overall.rating).toBe(null); // nothing rateable was claimed, so `overallIsEarned` has nothing to stand on
+    });
   });
 
   it('rejects feedback with nothing in it, and turns that are not JSON', () => {
