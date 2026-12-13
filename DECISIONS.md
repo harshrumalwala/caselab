@@ -1526,3 +1526,45 @@ which all looked correct.
 
 **The rule: check `git status` before reporting a document as updated.** "Written" and "recorded" are different claims, and this file is
 worth nothing to the next session if it only exists in one working tree.
+
+### The second pilot run, and the replay that stopped a wrong rollback (2026-12-13)
+
+A second owner-approved run ($0.0445, same case, same mode, **byte-identical candidate writing** to the first) was run after #259 and
+#261 shipped. The brace was gone: **0 of 13 quotes** carried one, against 4 of 4 dimension quotes in run 1. The fixes worked.
+
+**And the notes had all vanished.**
+
+| | notes | dimensions rated | overall |
+|---|---|---|---|
+| run 1, pre-fix | 3 | 4 | 3 |
+| run 2, post-fix | **0** | 3 (`answer_first` lost its rating) | 3 |
+
+The model's judgement was intact — its summary still named the run-on brainstorm and the buried recommendation — but the member would
+have received two sentences and **not one quoted, actionable note**. The thing the feature exists for did not survive the gate. The
+reasonable first reading was that we had traded a visible, harmless brace for an invisible, total loss, and that the right move was to
+undo it.
+
+**That reading was wrong, and a free deterministic replay is what showed it.** Run 1's seven real model quotes were replayed through
+the pre-#259 gate and the deployed one:
+
+- **0 of 7 regressed.** Every quote that grounded before still grounds. #259/#261's piece-wise indexing, the suspected culprit, bites
+  nothing on real output.
+- The #264 mechanism is **identical in both runs**, so it cannot be a regression either; it is a coin flip on every quote.
+
+Then the exposure was measured on those same real quotes, substituting the full stop a model adds when it tidies a fragment for the
+brace it happened to add in run 1: **7 of 7 are lost on the deployed code, and 7 of 7 are recovered by #265**, with fabricated text
+still refused by both. So the rate #264 was filed with as "unknown" is, on every real quote we have, **total**.
+
+**The honest limits, because one run each side is not a sample.** Model output varies, the raw response is not kept in a transcript —
+only the parsed object — so it cannot be proved that run 2's notes were dropped by the gate rather than never written. What makes
+variance an insufficient explanation on its own is the direction, the completeness (3 to 0), the fact that the dimension that lost its
+rating is the one that carried run 1's sharpest note, and a mechanism now measured at 7 of 7 on real quotes. Strong signal, not proof.
+
+**Three things worth keeping.**
+
+1. **A correct fix can be followed by a worse-looking run, and the instinct to roll back is the thing to resist for one hour.** #259 and
+   #261 did exactly what they were built to do. Undoing them would have restored the brace and fixed nothing.
+2. **The replay cost nothing.** No model call, no money, deterministic, and it separated two candidate causes that argument alone could
+   not. Reach for it before reaching for another live run.
+3. **A pilot transcript stores the parsed object and not the model's raw response**, which is why this needed inference rather than
+   reading. Storing the raw text would have answered it outright, and is worth doing before the next pilot.
