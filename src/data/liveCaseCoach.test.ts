@@ -2855,3 +2855,109 @@ describe('a message the member spoke', () => {
     expect(done.feedback!.overall.feedback).toContain('clear structure');
   });
 });
+
+/**
+ * A hand-in the member spoke, end to end through the request handler (issue #274): the flags arrive on `draft` and `submit`, the case
+ * remembers them, the delivery strand leaves every spoken piece out, and the correctness strand reads the case word for word as if typed.
+ */
+describe('a hand-in the member spoke', () => {
+  /**
+   * One whole case, each piece spoken (`voice`) or typed: the framework is saved as a draft and handed in without the flag (as after a
+   * refresh), the direction and the discussion are messages, the brainstorm is a draft the clock takes, and the recommendation is
+   * handed in with the flag. The same moments every time, so a spoken run and a typed one can be compared request for request.
+   */
+  const playCase = async (voice: boolean) => {
+    clock.t = T0;
+    w = makeWorld();
+    const v = voice ? { voice: true } : {};
+    const id = (await begin()).sessionId;
+    let t = 0;
+    const step = async (seconds: number, action: LiveAction) => {
+      t += seconds;
+      at(t);
+      const r = await call(action);
+      if (action.type === 'draft') expect(r.status).toBe('saved');
+      return action.type === 'draft' ? view(await call({ type: 'resume', sessionId: id })) : view(r);
+    };
+    await step(5, { type: 'ready', sessionId: id });
+    await step(5, { type: 'ready', sessionId: id });
+    await step(20, { type: 'draft', sessionId: id, key: 'framework', text: 'Demand, supply, cost', ...v });
+    await step(10, { type: 'submit', sessionId: id, text: 'Demand, supply, cost' });
+    w.script.reply = () => turn('Good start, let us look at the data.', { direction_clear: true, assessment: 'progress' });
+    let now = await step(10, { type: 'say', sessionId: id, text: 'I would start with demand', ...v });
+    w.script.reply = () => turn('Noted.', { assessment: 'progress' });
+    for (let guard = 0; guard < 12 && now.stage !== 'done'; guard++) {
+      if (now.stage === 'exhibits') {
+        await step(10, { type: 'say', sessionId: id, text: 'Off-peak is 31 percent, so profit is under pressure.', ...v });
+        now = await step(5, { type: 'next', sessionId: id });
+      } else if (now.stage === 'brainstorm_think' || now.stage === 'recommend_think') {
+        now = await step(5, { type: 'ready', sessionId: id });
+      } else if (now.stage === 'brainstorm_write') {
+        await step(80, { type: 'draft', sessionId: id, key: 'brainstorm', text: 'Price, volume, mix, new channels', ...v });
+        now = await step(45, { type: 'resume', sessionId: id }); // past the grace: the clock takes it
+      } else if (now.stage === 'recommend_write') {
+        now = await step(10, { type: 'submit', sessionId: id, text: 'Do not build it yet: off-peak is below break-even.', ...v });
+      } else throw new Error(`unexpected stage ${now.stage}`);
+    }
+    expect(now.stage).toBe('done');
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
+    w.asked.length = 0;
+    const done = await step(5, { type: 'finish', sessionId: id });
+    return { id, done, state: w.db.get(id)!.state };
+  };
+
+  it('is kept as spoken on every hand-in, the timed-out one and the direction included', async () => {
+    const { state } = await playCase(true);
+    const kinds = state.submissions.map((x) => [x.kind, x.timedOut, x.voice]);
+    expect(kinds).toContainEqual(['framework', false, true]);
+    expect(kinds).toContainEqual(['direction', false, true]);
+    expect(kinds).toContainEqual(['brainstorm', true, true]);
+    expect(kinds).toContainEqual(['recommendation', false, true]);
+    expect(state.submissions.every((x) => x.voice)).toBe(true);
+    // Every mark went with its draft, except the one the clock took: that draft stays where it is, as a taken draft always has, and
+    // its mark stays with its words.
+    expect(state.draftVoice).toEqual({ brainstorm: true });
+    expect(state.drafts).toEqual({ brainstorm: 'Price, volume, mix, new channels' });
+  });
+
+  it('leaves a case spoken all through with no delivery call at all, and the correctness call as before', async () => {
+    const { done } = await playCase(true);
+    expect(askedOf('feedback')).toHaveLength(1);
+    expect(askedOf('delivery')).toHaveLength(0); // skipped, not made and thrown away
+    expect(done.feedback!.delivery).toEqual({ rating: null, summary: '', dimensions: expect.anything(), notes: [] });
+  });
+
+  it('asks the correctness question in exactly the words of a typed case', async () => {
+    const typed = await playCase(false);
+    const typedRequest = lastAsked('feedback');
+    expect(askedOf('delivery')).toHaveLength(1); // the typed case is read for how it was written, as always
+    expect(typed.state.submissions.some((x) => x.voice)).toBe(false);
+    const spoken = await playCase(true);
+    expect(lastAsked('feedback')).toEqual(typedRequest);
+    expect(spoken.done.feedback!.overall).toEqual(typed.done.feedback!.overall);
+    expect(spoken.done.feedback!.skills).toEqual(typed.done.feedback!.skills);
+  });
+
+  it('reads a request without the flag exactly as before: typed', async () => {
+    const id = (await begin()).sessionId;
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'ready', sessionId: id });
+    expect((await call({ type: 'draft', sessionId: id, key: 'framework', text: 'Demand' })).status).toBe('saved');
+    expect(w.db.get(id)!.state.draftVoice).toBeUndefined();
+    view(await call({ type: 'submit', sessionId: id, text: 'Demand, supply, cost' }));
+    expect(w.db.get(id)!.state.submissions).toEqual([{ kind: 'framework', text: 'Demand, supply, cost', at: T0, timedOut: false }]);
+  });
+
+  it('shows the member nothing new', async () => {
+    const id = (await begin()).sessionId;
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'draft', sessionId: id, key: 'framework', text: 'so um demand', voice: true });
+    const v = view(await call({ type: 'resume', sessionId: id }));
+    expect(v).not.toHaveProperty('draftVoice');
+    expect(v.drafts).toEqual({ framework: 'so um demand' });
+    const after = view(await call({ type: 'submit', sessionId: id, text: 'so um demand', voice: true }));
+    expect(after.submissions).toEqual([{ kind: 'framework', text: 'so um demand', timedOut: false }]);
+    expect(w.db.get(id)!.state.submissions[0].voice).toBe(true);
+  });
+});

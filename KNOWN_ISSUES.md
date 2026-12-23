@@ -1259,6 +1259,32 @@ Built, tested and merged; **never used in a real browser**. That is the headline
   which ignores the `voice` field — the message is then judged as writing by the delivery strand. Sessions already running keep their
   old plan, so it must be checked with a new case.
 
+## A spoken hand-in (issue #274, 2026-12-23)
+
+The server half of putting the microphone on the four hand-in boxes. Built and tested; **not deployed** when written, and nothing a
+member sees changed. What is open:
+
+- **The Edge Function must be deployed, and #275 must not merge before it is.** `_shared/liveCase.ts`, `_shared/liveCaseCoach.ts`,
+  `_shared/liveDelivery.ts`, the new `_shared/liveCaseRequest.ts` and `live-case/index.ts` changed. Until `npx supabase functions deploy
+  live-case` runs, the deployed `readAction` drops `voice` on `draft` and `submit` without a word, so a spoken hand-in would be stored as
+  typed and judged by the delivery strand. Today's client sends no flag, so the deploy changes nothing for it.
+- **`live-case/index.ts` is not compiled by anything before the deploy.** `tsconfig.json` includes `src` and `e2e` only, and Deno is
+  not installed on the machine this was built on, so the edit that moved `readAction` into `_shared/liveCaseRequest.ts` was read, not
+  compiled. Everything it imports is compiled and tested through `src`; a mistake in the file itself would fail the deploy rather than
+  ship. This was true of the file before #274 as well.
+- **Speaking counts as working only once the screen saves what it hears (route A).** The engine was left alone: the grace goes to a
+  draft saved in the last 20 seconds, and a spoken draft is saved by the same `draft` request as a typed one. That only helps a member
+  who is mid-sentence at the buzzer if the screen saves the box plus the words still being recognised while they talk, which is #275's
+  job. Until #275 there is no microphone on a hand-in, so nothing is lost meanwhile.
+- **A draft the clock takes stays in `drafts`, and now so does its spoken mark.** `captureTimedOut` has never cleared the draft (the
+  "same words are never saved twice" check exists because of it, since #148), so reading the code, the second brainstorm of a case with
+  two opens with the first one's timed-out text in its box. The mark follows the words, which is right for the words, but it means a
+  second brainstorm built on a spoken first one is spoken too. Read from the code, not seen on a screen; left as it was.
+- **The mark is sticky by design.** Once a spoken word has gone into a draft, the draft stays spoken until it is handed in, sent or
+  saved empty, even if every spoken word is then deleted. Selecting everything and typing over it in one go never saves an empty box,
+  so that piece is still left out of delivery. That is the safe side of #273's any-spoken-word rule, and it costs the member delivery
+  feedback on that piece.
+
 ## Unverified user-side checks left open
 
 - Whether the "someone said yes" notification email arrives (the owner confirmed the sign-up email flow; whether the "asked you" request email was checked is not known).

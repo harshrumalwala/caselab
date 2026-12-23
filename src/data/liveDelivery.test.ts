@@ -23,7 +23,7 @@ import {
   type Delivery,
   type SurfaceFacts,
 } from '../../supabase/functions/_shared/liveDelivery';
-import { norm, type LiveMode, type SessionState } from '../../supabase/functions/_shared/liveCase';
+import { endFrameworkStage, moveOn, newSession, norm, ready, saveDraft, settle, submit, userSays, type ActionResult, type LiveMode, type SessionState } from '../../supabase/functions/_shared/liveCase';
 
 type Said = { stage: string; text: string; from?: 'user' | 'coach'; voice?: true };
 type Handed = { kind: string; text: string };
@@ -715,5 +715,103 @@ describe('a case the member spoke part of', () => {
     expect(hasWritingToJudge(allSpoken)).toBe(false);
     expect(writingPieces(allSpoken)).toEqual([]);
     expect(hasWritingToJudge(stateOf({ says: [{ stage: 'exhibits', text: SPOKEN, voice: true }], handed: [{ kind: 'framework', text: 'Demand, supply, cost' }] }))).toBe(true);
+  });
+});
+
+/**
+ * A hand-in the member spoke is not writing either (issue #274): the framework, the direction, the brainstorm and the recommendation,
+ * however they reached the case. These states are made by the engine itself, not by hand, so the direction comes in the way it really
+ * does — a message that is also added to the one `direction` submission — and the brainstorm is taken by the clock.
+ */
+describe('a case whose hand-ins the member spoke', () => {
+  const T0 = Date.parse('2026-11-12T15:00:00Z');
+  const at = (s: number) => T0 + s * 1000;
+  const ok = (r: ActionResult): SessionState => {
+    if (!r.ok) throw new Error(r.reason);
+    return r.state;
+  };
+  const FRAMEWORK = 'so um demand and then supply and then the cost side of it all';
+  const DIRECTION = 'so um I guess I would start with demand because that is the big one';
+  const BRAINSTORM = 'so um price and volume and maybe the mix of rooms and new channels';
+  const RECOMMENDATION = 'so um I think they should not build it yet because off peak is too low';
+  const TYPED_RECOMMENDATION = `Do not build it yet. ${LONG}`;
+
+  /**
+   * Every piece spoken, each by a different road: the framework saved as a spoken draft and handed in without the flag (a refresh in
+   * between), the direction sent as a spoken message, the brainstorm a spoken draft the clock took, and the recommendation handed in
+   * with the flag. `typedRecommendation` types the last one instead.
+   */
+  const play = (typedRecommendation = false) => {
+    let s = newSession({ beats: [{ kind: 'exhibit', index: 0 }], hasBrainstorm: true, brainstormTopic: 'ways to grow' }, T0, 'Prompt text');
+    s = ok(ready(s, at(10)));
+    s = ok(ready(s, at(20)));
+    s = saveDraft(s, 'framework', FRAMEWORK, at(30), true);
+    s = ok(submit(s, FRAMEWORK, at(40)));
+    s = ok(userSays(s, DIRECTION, at(50), true));
+    s = endFrameworkStage(s, at(60));
+    s = ok(userSays(s, 'so um the off peak number is low', at(70), true));
+    s = ok(moveOn(s, at(80)));
+    s = ok(ready(s, at(90))); // brainstorm_write from 90s: planned to 180s, 210s at the latest
+    s = saveDraft(s, 'brainstorm', BRAINSTORM, at(170), true);
+    s = settle(s, at(215)); // taken by the clock at 210s; recommend_think to 240s
+    s = settle(s, at(245)); // recommend_write
+    s = typedRecommendation ? ok(submit(s, TYPED_RECOMMENDATION, at(260))) : ok(submit(s, RECOMMENDATION, at(260), true));
+    expect(s.stage).toBe('done');
+    expect(s.submissions.map((x) => x.kind)).toEqual(['framework', 'direction', 'brainstorm', 'recommendation']);
+    return s;
+  };
+
+  it('leaves every spoken hand-in out of the writing, the direction included', () => {
+    const s = play();
+    expect(s.submissions.every((x) => x.voice)).toBe(true);
+    expect(writingBySurface(s)).toEqual({ prompt: [], framework: [], discussion: [], brainstorm: [], recommendation: [] });
+    expect(memberWriting(s)).toBe('');
+  });
+
+  it('has nothing to judge, so the second call is not made', () => {
+    expect(hasWritingToJudge(play())).toBe(false);
+    expect(hasWritingToJudge(play(true))).toBe(true); // one typed hand-in is enough to be read
+  });
+
+  it('sends no spoken word to the judge and measures nothing off one', () => {
+    const s = play(true);
+    const request = JSON.stringify(deliveryRequest(FULL_SOLUTION, s));
+    expect(request).not.toContain('so um');
+    for (const spoken of [FRAMEWORK, DIRECTION, BRAINSTORM]) expect(request).not.toContain(spoken.slice(6, 30));
+    expect(request).toContain('Do not build it yet.');
+    const facts = new Map(deliveryFacts(s).map((f) => [f.surface, f]));
+    for (const surface of ['framework', 'brainstorm'] as const) expect(facts.get(surface)).toMatchObject({ words: 0, sentences: 0, longestSentence: 0, runUpOpener: false, longEnough: false });
+    expect(facts.get('recommendation')!.words).toBeGreaterThan(0);
+  });
+
+  it('keeps no quote, note or rating that stands on a spoken hand-in, and keeps the ones on the typed one', () => {
+    const s = play(true);
+    const answer = JSON.stringify({
+      summary: 'You buried the answer.',
+      dimensions: [
+        { key: 'answer_first', rating: 2, evidence: 'so um I guess I would start with demand' },
+        { key: 'signposted', rating: 2, evidence: 'so um demand and then supply' },
+        { key: 'tight', rating: 2, evidence: 'so um price and volume' },
+        { key: 'so_what', rating: 4, evidence: 'Do not build it yet.' },
+      ],
+      notes: [
+        { surface: 'framework', dimension: 'signposted', note: 'Number the buckets.', evidence: 'so um demand and then supply' },
+        { surface: 'brainstorm', dimension: 'tight', note: 'Group the ideas.', evidence: 'so um price and volume' },
+        { surface: 'recommendation', dimension: 'so_what', note: 'Good: the answer came first.', evidence: 'Do not build it yet.' },
+      ],
+    });
+    const delivery = parseDelivery(answer, s)!;
+    expect(JSON.stringify(delivery)).not.toContain('so um');
+    expect(delivery.dimensions.answer_first).toEqual({ rating: null, evidence: '' });
+    expect(delivery.dimensions.signposted).toEqual({ rating: null, evidence: '' });
+    expect(delivery.dimensions.tight).toEqual({ rating: null, evidence: '' });
+    expect(delivery.dimensions.so_what).toEqual({ rating: 4, evidence: 'Do not build it yet.' });
+    expect(delivery.notes.map((n) => n.surface)).toEqual(['recommendation']);
+  });
+
+  it('reads a hand-in saved before any of this as typed', () => {
+    const old = stateOf({ handed: [{ kind: 'framework', text: 'Demand, supply, cost' }, { kind: 'direction', text: 'Start with demand' }] });
+    expect(old.submissions[0]).not.toHaveProperty('voice');
+    expect(writingBySurface(old).framework).toEqual(['Demand, supply, cost', 'Start with demand']);
   });
 });

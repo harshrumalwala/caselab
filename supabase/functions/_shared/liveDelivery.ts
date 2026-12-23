@@ -91,14 +91,16 @@ export const MAX_NOTES = 4;
  *
  * The starting direction is a message *and* a submission; it is taken from the submission, so it is counted once.
  *
- * A message the member spoke is not here at all (issue #272). This strand measures punctuation, openings and sentence length and
- * quotes the member word for word, and a transcript is not the words they chose: leaving spoken pieces out here is what makes a
- * delivery quote, rating, note or measured fact on a transcript impossible rather than something to catch afterwards. A session saved
- * before speech existed carries no flag and is all typed.
+ * A message the member spoke is not here at all (issue #272), and neither is a hand-in they spoke (issue #274): the framework, the
+ * direction, the brainstorm or the recommendation, handed in or taken by the clock. This strand measures punctuation, openings and
+ * sentence length and quotes the member word for word, and a transcript is not the words they chose: leaving spoken pieces out here is
+ * what makes a delivery quote, rating, note or measured fact on a transcript impossible rather than something to catch afterwards. A
+ * spoken direction message marks the direction submission spoken (`userSays`), which is why reading the direction from the submission
+ * is still right. A session saved before speech existed carries no flag and is all typed.
  */
 export function writingBySurface(state: SessionState): Record<DeliverySurface, string[]> {
   const says = (stage: string) => state.messages.filter((m) => m.from === 'user' && m.stage === stage && !m.voice).map((m) => m.text);
-  const handed = (kind: string) => state.submissions.filter((s) => s.kind === kind).map((s) => s.text);
+  const handed = (kind: string) => state.submissions.filter((s) => s.kind === kind && !s.voice).map((s) => s.text);
   return {
     prompt: says('prompt'),
     framework: [...handed('framework'), ...handed('direction')],

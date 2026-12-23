@@ -500,6 +500,11 @@ export interface Submission {
   at: number;
   /** A draft captured when time ran out, not something the member handed in. */
   timedOut: boolean;
+  /**
+   * Some of it was spoken rather than typed (issue #274): any spoken word marks the whole piece, as it does a message. Missing on
+   * everything typed, and on every submission saved before a hand-in could be spoken.
+   */
+  voice?: true;
 }
 
 export interface StageLogEntry {
@@ -530,6 +535,12 @@ export interface SessionState {
   frameworkPhase: 'framework' | 'direction';
   messages: Message[];
   drafts: Partial<Record<DraftKey, string>>;
+  /**
+   * The drafts with a spoken word in them (issue #274). Set by a draft saved as spoken and kept until that draft is handed in, sent or
+   * emptied, so a refresh cannot forget it; whatever the draft becomes carries it. Missing (and in every session saved before this was
+   * kept) means every draft was typed.
+   */
+  draftVoice?: Partial<Record<DraftKey, true>>;
   lastDraftAt: number;
   scratchpad: string;
   submissions: Submission[];
@@ -601,6 +612,19 @@ function say(s: SessionState, at: number, text: string, kind: Message['kind'], b
   const id = (s.messages[s.messages.length - 1]?.id ?? 0) + 1;
   s.messages.push({ id, at, from, stage: s.stage, kind, text, ...(beat === undefined ? {} : { beat }), ...(voice ? { voice: true as const } : {}) });
 }
+
+/** Whether a spoken word has gone into this draft since it was last handed in, sent or emptied (issue #274). */
+export const draftSpoken = (s: Pick<SessionState, 'draftVoice'>, key: DraftKey): boolean => s.draftVoice?.[key] === true;
+
+/** The draft is gone (handed in, sent or emptied), and what was known about how it was made goes with it. */
+function clearDraft(s: SessionState, key: DraftKey): void {
+  delete s.drafts[key];
+  if (!s.draftVoice) return;
+  delete s.draftVoice[key];
+  if (Object.keys(s.draftVoice).length === 0) delete s.draftVoice;
+}
+
+const spokenMark = (voice: boolean): { voice?: true } => (voice ? { voice: true } : {});
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Time
@@ -796,7 +820,8 @@ function captureTimedOut(s: SessionState, at: number): void {
   if (!key) return;
   const text = clip(s.drafts[key] ?? '');
   // The same words are never saved twice; a case with two brainstorms hands in two answers of the same kind, which is not the same thing.
-  if (text && !s.submissions.some((x) => x.kind === key && x.text === text)) s.submissions.push({ kind: key as SubmissionKind, text, at, timedOut: true });
+  // A draft that was spoken is handed in as spoken (issue #274). The draft itself stays where it is, as it always has, so its mark does too.
+  if (text && !s.submissions.some((x) => x.kind === key && x.text === text)) s.submissions.push({ kind: key as SubmissionKind, text, at, timedOut: true, ...spokenMark(draftSpoken(s, key)) });
 }
 
 /**
@@ -980,23 +1005,27 @@ export function ready(settled: SessionState, now: number): ActionResult {
  * Hands in the response of a writing stage. The framework is followed by "where would you start?"; the brainstorm and the
  * recommendation are acknowledged (`HAND_IN`, issue #195) as the case moves on, by the engine and never by the model: a fixed line
  * costs no call and cannot stray into the ideas the member has just written or the book's own list of them.
+ *
+ * `voice` says the member spoke some of it (issue #274). The hand-in is spoken if they say so or if the saved draft was: the draft's
+ * mark is what survives a refresh, and the flag is what covers words spoken since the last save. Either one is enough, and neither can
+ * unmark the other. Nothing else about the case changes.
  */
-export function submit(settled: SessionState, text: string, now: number): ActionResult {
+export function submit(settled: SessionState, text: string, now: number, voice = false): ActionResult {
   if (settled.pausedAt != null) return refuse(PAUSED);
   const body = clip(text);
   if (!body) return refuse('Write something first.');
   const s = structuredClone(settled);
   if (s.stage === 'framework_write' && s.frameworkPhase === 'framework') {
-    s.submissions.push({ kind: 'framework', text: body, at: now, timedOut: false });
+    s.submissions.push({ kind: 'framework', text: body, at: now, timedOut: false, ...spokenMark(voice || draftSpoken(s, 'framework')) });
     s.frameworkPhase = 'direction';
-    delete s.drafts.framework;
+    clearDraft(s, 'framework');
     say(s, now, LINES.direction, 'text');
     return { ok: true, state: bump(s) };
   }
   if (s.stage === 'brainstorm_write' || s.stage === 'recommend_write') {
     const kind: SubmissionKind = s.stage === 'brainstorm_write' ? 'brainstorm' : 'recommendation';
-    s.submissions.push({ kind, text: body, at: now, timedOut: false });
-    delete s.drafts[kind];
+    s.submissions.push({ kind, text: body, at: now, timedOut: false, ...spokenMark(voice || draftSpoken(s, kind)) });
+    clearDraft(s, kind);
     endStage(s, now, 'user', HAND_IN[s.stage]);
     return { ok: true, state: bump(s) };
   }
@@ -1013,33 +1042,40 @@ export function endFrameworkStage(settled: SessionState, now: number): SessionSt
 
 /**
  * A chat message from the member: a clarifying question, their starting direction, or their reasoning on an exhibit. `voice` records
- * that they spoke it; it changes nothing else about the case, and nothing about the clock (issue #272).
+ * that they spoke it; it changes nothing else about the case, and nothing about the clock (issue #272). A draft saved as spoken makes the
+ * message spoken too, so a refresh between speaking and sending cannot lose the mark (issue #274).
+ *
+ * The starting direction is a message and a submission at once (every direction message is added to one `direction` submission), and
+ * the delivery strand reads it from the submission: so a spoken direction message marks that submission spoken, by the same rule as a
+ * message — any spoken word marks the whole piece.
  */
 export function userSays(settled: SessionState, text: string, now: number, voice = false): ActionResult {
   if (settled.pausedAt != null) return refuse(PAUSED);
   const body = clip(text);
   if (!body) return refuse('Write something first.');
   const s = structuredClone(settled);
-  if (s.stage === 'prompt') {
+  const key: DraftKey | undefined =
+    s.stage === 'prompt' ? 'clarify' : s.stage === 'framework_write' && s.frameworkPhase === 'direction' ? 'direction' : s.stage === 'exhibits' ? 'exhibit' : undefined;
+  if (!key) return refuse('There is nothing to answer right now.');
+  const spoken = voice || draftSpoken(s, key);
+  if (key === 'clarify') {
     s.clarifyCount += 1;
-    delete s.drafts.clarify;
-  } else if (s.stage === 'framework_write' && s.frameworkPhase === 'direction') {
+  } else if (key === 'direction') {
     const prior = s.submissions.find((x) => x.kind === 'direction');
-    if (prior) prior.text = clip(`${prior.text}\n${body}`);
-    else s.submissions.push({ kind: 'direction', text: body, at: now, timedOut: false });
-    delete s.drafts.direction;
-  } else if (s.stage === 'exhibits') {
+    if (prior) {
+      prior.text = clip(`${prior.text}\n${body}`);
+      if (spoken) prior.voice = true;
+    } else s.submissions.push({ kind: 'direction', text: body, at: now, timedOut: false, ...spokenMark(spoken) });
+  } else {
     const b = openBeat(s);
     if (b) {
       b.userMessages += 1;
       b.asked = (b.asked ?? 0) + 1;
       b.lastUserAt = now;
     }
-    delete s.drafts.exhibit;
-  } else {
-    return refuse('There is nothing to answer right now.');
   }
-  say(s, now, body, 'text', undefined, 'user', voice);
+  clearDraft(s, key);
+  say(s, now, body, 'text', undefined, 'user', spoken);
   return { ok: true, state: bump(s) };
 }
 
@@ -1050,7 +1086,13 @@ export function coachSays(s0: SessionState, text: string, now: number, kind: Mes
   return bump(s);
 }
 
-export function saveDraft(settled: SessionState, key: DraftKey, text: string, now: number): SessionState {
+/**
+ * Keeps what is in a box as it is written, and counts as working on it for the clock (`lastDraftAt`). `voice` says a spoken word has
+ * gone into it (issue #274): the draft stays marked until it is handed in, sent or emptied, and a later save without the flag does not
+ * unmark it, because after a refresh the screen no longer knows what was spoken and the session does. A spoken save moves the clock
+ * exactly as a typed one does, by this one path, and no other way.
+ */
+export function saveDraft(settled: SessionState, key: DraftKey, text: string, now: number, voice = false): SessionState {
   if (settled.pausedAt != null) return settled;
   const s = structuredClone(settled);
   const allowed: Record<DraftKey, boolean> = {
@@ -1063,8 +1105,10 @@ export function saveDraft(settled: SessionState, key: DraftKey, text: string, no
   };
   if (!allowed[key]) return settled;
   const body = text.slice(0, MAX_RESPONSE_CHARS);
-  if (body) s.drafts[key] = body;
-  else delete s.drafts[key];
+  if (body) {
+    s.drafts[key] = body;
+    if (voice) s.draftVoice = { ...s.draftVoice, [key]: true };
+  } else clearDraft(s, key);
   s.lastDraftAt = now;
   return bump(s);
 }

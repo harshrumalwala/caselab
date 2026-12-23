@@ -32,7 +32,8 @@ export interface LiveCaseRepository {
   /** The running case, or the latest finished one; null if there has never been one. */
   resume(): Promise<LiveView | null>;
   ready(sessionId: string): Promise<LiveView>;
-  submit(sessionId: string, text: string): Promise<LiveView>;
+  /** `voice` says the member spoke some of this hand-in (issue #274); the delivery strand leaves spoken pieces out. */
+  submit(sessionId: string, text: string, voice?: boolean): Promise<LiveView>;
   /** `voice` says the member spoke this message rather than typing it (issue #272); the delivery strand leaves spoken pieces out. */
   say(sessionId: string, text: string, voice?: boolean): Promise<LiveView>;
   /** Done with this exhibit: on to the next one, or the next section after the last. */
@@ -44,7 +45,11 @@ export interface LiveCaseRepository {
   end(sessionId: string): Promise<LiveView>;
   finish(sessionId: string): Promise<LiveView>;
   logged(sessionId: string, caseId: string): Promise<void>;
-  saveDraft(sessionId: string, key: DraftKey, text: string): Promise<void>;
+  /**
+   * `voice` says a spoken word has gone into this draft (issue #274). The case remembers it until the draft is handed in, sent or emptied,
+   * so a save without it, after a refresh, does not unmark the draft.
+   */
+  saveDraft(sessionId: string, key: DraftKey, text: string, voice?: boolean): Promise<void>;
   saveScratchpad(sessionId: string, text: string): Promise<void>;
 }
 
@@ -70,7 +75,7 @@ export class LiveClient implements LiveCaseRepository {
     throw new DataError(r.status === 'failed' ? r.message : 'Something went wrong. Try again.');
   }
   ready = (sessionId: string) => this.view({ type: 'ready', sessionId });
-  submit = (sessionId: string, text: string) => this.view({ type: 'submit', sessionId, text });
+  submit = (sessionId: string, text: string, voice = false) => this.view({ type: 'submit', sessionId, text, ...(voice ? { voice: true } : {}) });
   say = (sessionId: string, text: string, voice = false) => this.view({ type: 'say', sessionId, text, ...(voice ? { voice: true } : {}) });
   next = (sessionId: string) => this.view({ type: 'next', sessionId });
   pause = (sessionId: string) => this.view({ type: 'pause', sessionId });
@@ -80,8 +85,8 @@ export class LiveClient implements LiveCaseRepository {
   async logged(sessionId: string, caseId: string): Promise<void> {
     await this.send({ type: 'logged', sessionId, caseId });
   }
-  async saveDraft(sessionId: string, key: DraftKey, text: string): Promise<void> {
-    await this.send({ type: 'draft', sessionId, key, text });
+  async saveDraft(sessionId: string, key: DraftKey, text: string, voice = false): Promise<void> {
+    await this.send({ type: 'draft', sessionId, key, text, ...(voice ? { voice: true } : {}) });
   }
   async saveScratchpad(sessionId: string, text: string): Promise<void> {
     await this.send({ type: 'scratch', sessionId, text });
