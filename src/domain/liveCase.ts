@@ -257,3 +257,17 @@ export function searchCases(cases: readonly LiveCatalogCase[], query: string): L
   if (words.length === 0) return [];
   return cases.filter((c) => words.every((w) => `${c.name} ${c.book} ${c.caseType} ${c.industry}`.toLowerCase().includes(w)));
 }
+
+/** As long as a box in the live case may hold (`MAX_RESPONSE_CHARS` in the Edge Function, and the textarea's own `maxLength`). */
+export const MAX_BOX_CHARS = 4000;
+
+/**
+ * Recognised words joined onto whatever is already in the box. The words the member typed are never rewritten, reordered or removed:
+ * speech only ever adds to the end, and stops at the length the box holds.
+ */
+export function appendSpoken(current: string, spoken: string): string {
+  const words = spoken.trim();
+  if (!words) return current;
+  const join = !current || /\s$/.test(current) ? '' : ' ';
+  return `${current}${join}${words}`.slice(0, MAX_BOX_CHARS);
+}

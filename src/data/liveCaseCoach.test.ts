@@ -2808,3 +2808,50 @@ describe('a member who is nearly there every time (issue #184)', () => {
     expect(beat(id).partials).toBe(0); // the last clear step forward started the count again
   });
 });
+
+/**
+ * Speaking a message changes one thing about the case: the delivery strand, which judges how the member wrote, leaves it out
+ * (issue #272). The correctness strand reads a spoken answer exactly as it reads a typed one.
+ */
+describe('a message the member spoke', () => {
+  it('is kept as spoken, and is answered like any other', async () => {
+    const v = await begin();
+    const id = v.sessionId;
+    const after = view(await call({ type: 'say', sessionId: id, text: 'Who pays for the rooms?', voice: true }));
+    expect(w.db.get(id)!.state.messages.at(-2)).toMatchObject({ from: 'user', text: 'Who pays for the rooms?', voice: true });
+    expect(after.messages.at(-1)!.from).toBe('coach'); // Bucket replied to it as usual
+    expect(JSON.stringify(lastAsked('clarify'))).toContain('Who pays for the rooms?');
+    await call({ type: 'say', sessionId: id, text: 'And how long do they stay?' });
+    expect(w.db.get(id)!.state.messages.filter((m) => m.voice)).toHaveLength(1);
+  });
+
+  it('is left out of the delivery judge, which still reads everything typed', async () => {
+    const id = await toExhibits();
+    w.script.reply = () => turn('Noted.', { assessment: 'progress' });
+    await call({ type: 'say', sessionId: id, text: 'so um the off peak number is the one that matters here', voice: true });
+    await call({ type: 'say', sessionId: id, text: 'Off-peak is 31 percent, so profit is under pressure.' });
+    at(5000);
+    await call({ type: 'resume', sessionId: id });
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
+    await call({ type: 'finish', sessionId: id });
+    const delivery = JSON.stringify(lastAsked('delivery'));
+    expect(delivery).not.toContain('so um');
+    expect(delivery).toContain('Off-peak is 31 percent');
+    expect(JSON.stringify(lastAsked('feedback'))).toContain('so um'); // the content of a spoken answer is judged as any other
+  });
+
+  it('leaves a case that was spoken all through with no delivery strand, and no second call to pay for', async () => {
+    const v = await begin();
+    const id = v.sessionId;
+    w.script.reply = () => turn('Good question.', { assessment: 'progress' });
+    await call({ type: 'say', sessionId: id, text: 'so who is paying for all these rooms', voice: true });
+    await call({ type: 'end', sessionId: id });
+    w.asked.length = 0;
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
+    const done = view(await call({ type: 'finish', sessionId: id }));
+    expect(askedOf('feedback')).toHaveLength(1); // what they said is still judged for whether it was right
+    expect(askedOf('delivery')).toHaveLength(0); // and how they said it is not asked about, rather than asked and thrown away
+    expect(done.feedback!.delivery).toEqual({ rating: null, summary: '', dimensions: expect.anything(), notes: [] });
+    expect(done.feedback!.overall.feedback).toContain('clear structure');
+  });
+});

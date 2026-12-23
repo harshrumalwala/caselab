@@ -10,6 +10,7 @@ import {
   coachSays,
   continueCase,
   deadlines,
+  DRAFT_ACTIVE_MS,
   endEarly,
   endFrameworkStage,
   hardEnd,
@@ -23,6 +24,7 @@ import {
   openBeat,
   pause,
   PLANNED_MS,
+  PROGRESS_WINDOW_MS,
   ready,
   recordAssessment,
   recordDataRequest,
@@ -1555,5 +1557,54 @@ describe('nearly there, or going round in circles (issue #184)', () => {
     expect(partialRun(old)).toBe(0);
     expect(gettingNowhere('partial', partialRun(old))).toBe(false);
     expect(openBeat(recordAssessment(old, 'partial', at(200)))!.partials).toBe(1);
+  });
+});
+
+/**
+ * A spoken message is a message with one more thing recorded about it (issue #272). The clock is the thing to watch: `writingKey()`
+ * returns nothing for the two stages a microphone is offered on, so a draft never moves the deadline there, and nothing in this
+ * feature touches `stageEndsAt`, `deadlines` or the three windows they use.
+ */
+describe('a message the member spoke', () => {
+  /** The same case twice over, typed and spoken, with the clock read at every step. */
+  const play = (voice: boolean) => {
+    const clock: number[] = [];
+    let s = start(plan(2));
+    const step = (next: SessionState) => {
+      s = next;
+      clock.push(stageEndsAt(s), deadlines(s, s.stage, s.stageStartedAt).soft, deadlines(s, s.stage, s.stageStartedAt).hard);
+    };
+    step(ok(userSays(s, 'who pays for the rooms', at(30), voice)));
+    step(ok(ready(s, at(60))));
+    step(ok(ready(s, at(120))));
+    step(saveDraft(s, 'framework', 'Demand, supply, cost', at(150)));
+    step(ok(submit(s, 'Demand, supply, cost', at(160))));
+    step(ok(userSays(s, 'I would start with demand', at(170))));
+    step(endFrameworkStage(s, at(175)));
+    step(ok(userSays(s, 'off-peak occupancy is the problem', at(200), voice)));
+    step(saveDraft(s, 'exhibit', 'and the fixed costs', at(210)));
+    return { state: s, clock };
+  };
+  /** The same case with nothing recorded about how each message arrived. */
+  const withoutTheFlag = (s: SessionState) => ({ ...s, messages: s.messages.map(({ voice: _voice, ...rest }) => rest) });
+
+  it('is marked as spoken, and a message that was typed carries nothing', () => {
+    const s = ok(userSays(start(), 'who pays for the rooms', at(30), true));
+    expect(s.messages.at(-1)).toMatchObject({ from: 'user', text: 'who pays for the rooms', voice: true });
+    expect(ok(userSays(start(), 'who pays for the rooms', at(30))).messages.at(-1)!.voice).toBeUndefined();
+    expect(ok(userSays(start(), 'who pays for the rooms', at(30), false)).messages.at(-1)!.voice).toBeUndefined();
+  });
+
+  it('leaves the case exactly where a typed one would, and the clock with it', () => {
+    const typed = play(false);
+    const spoken = play(true);
+    expect(spoken.clock).toEqual(typed.clock);
+    expect(withoutTheFlag(spoken.state)).toEqual(withoutTheFlag(typed.state));
+    expect(spoken.state.messages.filter((m) => m.voice)).toHaveLength(2);
+    expect(typed.state.messages.some((m) => m.voice)).toBe(false);
+  });
+
+  it('is run by the same clock windows as everything else', () => {
+    expect([WRITING_GRACE_MS, DRAFT_ACTIVE_MS, PROGRESS_WINDOW_MS]).toEqual([sec(30), sec(20), sec(60)]);
   });
 });

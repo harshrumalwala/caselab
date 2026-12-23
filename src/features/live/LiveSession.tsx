@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Brain, Clock, Pause, Play } from 'lucide-react';
 import type { LiveView } from '../../data/liveCase';
+import { browserSpeech, type SpeechApi } from '../../data/speech';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { bucketLine, formatClock, handInLine, isThinking } from '../../domain/liveCase';
@@ -140,12 +141,16 @@ function PausedScreen({ s, view }: { s: LiveSession; view: LiveView }) {
   );
 }
 
-export function LiveSessionScreen({ s, view }: { s: LiveSession; view: LiveView }) {
+/** On-device recognition in this browser, worked out once. Null where there is none, which is a box with no microphone on it. */
+let onDevice: SpeechApi | null | undefined;
+const deviceSpeech = (): SpeechApi | null => (onDevice === undefined ? (onDevice = browserSpeech()) : onDevice);
+
+export function LiveSessionScreen({ s, view, speech = deviceSpeech() }: { s: LiveSession; view: LiveView; speech?: SpeechApi | null }) {
   if (view.pausedAt != null) return <PausedScreen s={s} view={view} />;
-  return <RunningCase s={s} view={view} />;
+  return <RunningCase s={s} view={view} speech={speech} />;
 }
 
-function RunningCase({ s, view }: { s: LiveSession; view: LiveView }) {
+function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; speech?: SpeechApi | null }) {
   const { now, busy, pending } = s;
   const stageLeft = view.stageEndsAt - now;
   const key = `${view.stage}-${view.frameworkPhase}`;
@@ -219,8 +224,9 @@ function RunningCase({ s, view }: { s: LiveSession; view: LiveView }) {
             label="Ask a clarifying question"
             placeholder="What would you like to know before you structure your answer?"
             busy={busy}
-            onSend={(t) => void s.say(t)}
-            onDraft={(k, t) => void s.saveDraft(k, t)}
+            onSend={(t, voice) => void s.say(t, voice)}
+            onDraft={(k, t) => s.saveDraft(k, t)}
+            speech={speech}
             extra={
               <Button variant="secondary" onClick={() => void s.ready()} disabled={busy}>
                 Ready for framework
@@ -327,8 +333,9 @@ function RunningCase({ s, view }: { s: LiveSession; view: LiveView }) {
               label="Your thinking"
               placeholder={onTable ? EXHIBIT_PLACEHOLDER : DISCUSSION_PLACEHOLDER}
               busy={busy}
-              onSend={(t) => void s.say(t)}
-              onDraft={(k, t) => void s.saveDraft(k, t)}
+              onSend={(t, voice) => void s.say(t, voice)}
+              onDraft={(k, t) => s.saveDraft(k, t)}
+              speech={speech}
               extra={
                 <Button variant="secondary" onClick={() => void s.next()} disabled={busy || sayFirst} title={sayFirst ? 'Tell Bucket what you make of it first' : undefined}>
                   {moveOnLabel}

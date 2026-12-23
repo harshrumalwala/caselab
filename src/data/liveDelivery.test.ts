@@ -15,6 +15,7 @@ import {
   groundedSpan,
   indexWriting,
   measureSurface,
+  hasWritingToJudge,
   memberWriting,
   parseDelivery,
   writingBySurface,
@@ -24,14 +25,14 @@ import {
 } from '../../supabase/functions/_shared/liveDelivery';
 import { norm, type LiveMode, type SessionState } from '../../supabase/functions/_shared/liveCase';
 
-type Said = { stage: string; text: string; from?: 'user' | 'coach' };
+type Said = { stage: string; text: string; from?: 'user' | 'coach'; voice?: true };
 type Handed = { kind: string; text: string };
 
 function stateOf(opts: { says?: Said[]; handed?: Handed[]; scratchpad?: string; mode?: LiveMode; exhibits?: number } = {}): SessionState {
   const beats = Array.from({ length: opts.exhibits ?? 2 }, () => ({ kind: 'exhibit' }));
   return {
     mode: opts.mode ?? 'practice',
-    messages: (opts.says ?? []).map((m, id) => ({ id, at: 0, from: m.from ?? 'user', stage: m.stage, kind: 'text', text: m.text })),
+    messages: (opts.says ?? []).map((m, id) => ({ id, at: 0, from: m.from ?? 'user', stage: m.stage, kind: 'text', text: m.text, ...(m.voice ? { voice: true } : {}) })),
     submissions: (opts.handed ?? []).map((s) => ({ kind: s.kind, text: s.text, at: 0, timedOut: false })),
     scratchpad: opts.scratchpad ?? '',
     plan: { beats },
@@ -636,5 +637,83 @@ describe('a mark the model puts on the end of a quote no longer costs the rating
     expect(groundedSpan('a margin of 3.5 points...', pieces)).toBe('a margin of 3.5 points');
     expect(groundedSpan('a margin of 35 points', pieces)).toBeNull(); // 3.5 is not 35
     expect(groundedSpan('of the week and we lose 5m', pieces)).toBeNull(); // the `$` is in the middle, and it is theirs
+  });
+});
+
+/**
+ * A message the member spoke is not writing (issue #272). This strand measures punctuation and sentence length and quotes the member
+ * word for word, and a transcript is neither their punctuation nor their words: spoken pieces are left out of the request, which is
+ * what makes a quote on one impossible rather than something to catch afterwards.
+ */
+describe('a case the member spoke part of', () => {
+  const SPOKEN = 'so um the off peak occupancy is the thing that decides this case and it is well below what the owners need here';
+  const spokenCase = () =>
+    stateOf({
+      says: [
+        { stage: 'prompt', text: 'Who pays for the rooms?' },
+        { stage: 'exhibits', text: SPOKEN, voice: true },
+        { stage: 'exhibits', text: `Typed afterwards: ${LONG}` },
+      ],
+      handed: [{ kind: 'recommendation', text: `Do not build it yet. ${LONG}` }],
+    });
+
+  it('leaves what was spoken out of the writing, and keeps everything typed', () => {
+    const w = writingBySurface(spokenCase());
+    expect(w.prompt).toEqual(['Who pays for the rooms?']);
+    expect(w.discussion).toEqual([`Typed afterwards: ${LONG}`]);
+    expect(w.recommendation).toEqual([`Do not build it yet. ${LONG}`]);
+    expect(writingPieces(spokenCase()).join(' ')).not.toContain('so um');
+    expect(memberWriting(spokenCase())).not.toContain(SPOKEN);
+  });
+
+  it('treats a session saved before any of this as typed', () => {
+    const old = stateOf({ says: [{ stage: 'exhibits', text: 'Off-peak is 31 percent' }] });
+    expect(old.messages[0].voice).toBeUndefined();
+    expect(writingBySurface(old).discussion).toEqual(['Off-peak is 31 percent']);
+    expect(hasWritingToJudge(old)).toBe(true);
+  });
+
+  it('never sends a spoken word to the judge, and measures nothing off one', () => {
+    const state = stateOf({ says: [{ stage: 'exhibits', text: SPOKEN, voice: true }, { stage: 'prompt', text: `Who pays? ${LONG}` }] });
+    const request = JSON.stringify(deliveryRequest(FULL_SOLUTION, state));
+    expect(request).not.toContain('so um');
+    expect(request).not.toContain('off peak occupancy is the thing');
+    expect(request).toContain('Who pays?');
+    const facts = new Map(deliveryFacts(state).map((f) => [f.surface, f]));
+    expect(facts.get('discussion')).toMatchObject({ words: 0, sentences: 0, longestSentence: 0, runUpOpener: false, longEnough: false });
+  });
+
+  it('keeps no rating, note or quote that stands on something the member spoke', () => {
+    const state = stateOf({
+      says: [
+        { stage: 'exhibits', text: SPOKEN, voice: true },
+        { stage: 'prompt', text: `Who pays for the rooms? ${LONG}` },
+      ],
+    });
+    const answer = JSON.stringify({
+      summary: 'You rambled.',
+      dimensions: [
+        { key: 'tight', rating: 2, evidence: 'so um the off peak occupancy' },
+        { key: 'answer_first', rating: 2, evidence: 'it is well below what the owners need' },
+      ],
+      notes: [
+        { surface: 'discussion', dimension: 'tight', note: 'Shorter sentences.', evidence: 'so um the off peak occupancy' },
+        { surface: 'prompt', dimension: 'so_what', note: 'Good question.', evidence: 'Who pays for the rooms?' },
+      ],
+    });
+    const delivery = parseDelivery(answer, state)!;
+    expect(JSON.stringify(delivery)).not.toContain('so um');
+    expect(JSON.stringify(delivery)).not.toContain('off peak occupancy');
+    expect(delivery.dimensions.tight).toEqual({ rating: null, evidence: '' });
+    expect(delivery.dimensions.answer_first).toEqual({ rating: null, evidence: '' });
+    expect(delivery.rating).toBeNull(); // nothing the model claimed held up, so there is no mark
+    expect(delivery.notes.map((n) => n.surface)).toEqual(['prompt']); // only the part they typed
+  });
+
+  it('has nothing to judge when every judged word was spoken', () => {
+    const allSpoken = stateOf({ says: [{ stage: 'prompt', text: 'Who pays for the rooms?', voice: true }, { stage: 'exhibits', text: SPOKEN, voice: true }] });
+    expect(hasWritingToJudge(allSpoken)).toBe(false);
+    expect(writingPieces(allSpoken)).toEqual([]);
+    expect(hasWritingToJudge(stateOf({ says: [{ stage: 'exhibits', text: SPOKEN, voice: true }], handed: [{ kind: 'framework', text: 'Demand, supply, cost' }] }))).toBe(true);
   });
 });
