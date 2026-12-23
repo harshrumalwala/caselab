@@ -11,7 +11,8 @@
 // ANTHROPIC_FEEDBACK_MODEL for the feedback (default ANTHROPIC_MODEL, else claude-sonnet-5-5). The tokens each case used are kept with it.
 import Anthropic from 'npm:@anthropic-ai/sdk';
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { handleLive, type CaseInfo, type LiveAction, type LiveDeps, type StoredSession, type TurnRequest } from '../_shared/liveCaseCoach.ts';
+import { handleLive, type CaseInfo, type LiveDeps, type StoredSession, type TurnRequest } from '../_shared/liveCaseCoach.ts';
+import { readAction } from '../_shared/liveCaseRequest.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -20,41 +21,6 @@ const CORS = {
 };
 const reply = (status: number, body: Record<string, unknown>) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
-
-const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-const isText = (v: unknown): v is string => typeof v === 'string' && v.length <= 20_000;
-const DRAFTS = ['clarify', 'framework', 'direction', 'exhibit', 'brainstorm', 'recommendation'] as const;
-
-/** Accepts only the shapes of request the app sends; anything else is a bad request. */
-function readAction(b: Record<string, unknown>): LiveAction | null {
-  switch (b.type) {
-    case 'start':
-      return (b.libraryId === undefined || b.libraryId === null || isId(b.libraryId)) && (b.mode === undefined || b.mode === 'practice' || b.mode === 'interview' || b.mode === 'learning')
-        ? { type: 'start', libraryId: (b.libraryId as string | null | undefined) ?? null, mode: (b.mode as 'practice' | 'interview' | 'learning' | undefined) ?? 'practice' }
-        : null;
-    case 'resume':
-      return b.sessionId === undefined || isId(b.sessionId) ? { type: 'resume', sessionId: b.sessionId as string | undefined } : null;
-    case 'ready':
-    case 'next':
-    case 'pause':
-    case 'continue':
-    case 'end':
-    case 'finish':
-      return isId(b.sessionId) ? { type: b.type, sessionId: b.sessionId } : null;
-    case 'submit':
-    case 'scratch':
-      return isId(b.sessionId) && isText(b.text) ? { type: b.type, sessionId: b.sessionId, text: b.text } : null;
-    case 'say':
-      // `voice` says the member spoke it: the only thing it changes is that the delivery strand leaves it out (issue #272).
-      return isId(b.sessionId) && isText(b.text) ? { type: 'say', sessionId: b.sessionId, text: b.text, voice: b.voice === true } : null;
-    case 'draft':
-      return isId(b.sessionId) && isText(b.text) && DRAFTS.some((k) => k === b.key) ? { type: 'draft', sessionId: b.sessionId, key: b.key as (typeof DRAFTS)[number], text: b.text } : null;
-    case 'logged':
-      return isId(b.sessionId) && isId(b.caseId) ? { type: 'logged', sessionId: b.sessionId, caseId: b.caseId } : null;
-    default:
-      return null;
-  }
-}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });

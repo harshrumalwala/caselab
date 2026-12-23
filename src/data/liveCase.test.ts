@@ -11,6 +11,7 @@ import {
   continueCase,
   deadlines,
   DRAFT_ACTIVE_MS,
+  draftSpoken,
   endEarly,
   endFrameworkStage,
   hardEnd,
@@ -1606,5 +1607,283 @@ describe('a message the member spoke', () => {
 
   it('is run by the same clock windows as everything else', () => {
     expect([WRITING_GRACE_MS, DRAFT_ACTIVE_MS, PROGRESS_WINDOW_MS]).toEqual([sec(30), sec(20), sec(60)]);
+  });
+});
+
+/**
+ * A hand-in the member spoke (issue #274). A hand-in is a draft that becomes a submission, by the member's press or by the clock, so the
+ * mark has to ride the draft and land on the submission by every road a submission is made. The clock is the other thing to watch: it
+ * does not change. Speaking counts as working because a spoken draft is saved through `saveDraft`, the same path typing takes, so
+ * `stageEndsAt` is untouched and a spoken save moves it exactly as a typed one would.
+ */
+describe('a hand-in the member spoke', () => {
+  const toFramework = () => ok(ready(ok(ready(start(plan(1)), at(10))), at(20))); // framework_write from 20s
+  const toDirection = () => ok(submit(toFramework(), 'Demand, supply, cost', at(60)));
+  const toBrainstormWrite = () => {
+    let s = toExhibits(plan(1), 30);
+    s = ok(userSays(s, 'off-peak occupancy is the problem', at(40)));
+    s = ok(moveOn(s, at(50)));
+    return ok(ready(s, at(60))); // brainstorm_write from 60s: planned to 150s, 180s at the latest
+  };
+  const toRecommendWrite = () => ok(ready(ok(submit(toBrainstormWrite(), 'Price, volume, mix', at(70))), at(80)));
+  const last = (s: SessionState) => s.submissions.at(-1)!;
+
+  it('remembers, box by box, that a draft was spoken, and a session saved before this reads as typed', () => {
+    let s = saveDraft(toFramework(), 'framework', 'so um demand and supply', at(30), true);
+    expect(s.drafts.framework).toBe('so um demand and supply');
+    expect(draftSpoken(s, 'framework')).toBe(true);
+    expect(s.draftVoice).toEqual({ framework: true });
+    s = saveDraft(toFramework(), 'framework', 'Demand and supply', at(30));
+    expect(draftSpoken(s, 'framework')).toBe(false);
+    expect(s.draftVoice).toBeUndefined(); // a typed case carries nothing new at all
+    const old: SessionState = { ...saveDraft(toFramework(), 'framework', 'Demand', at(30)) };
+    delete old.draftVoice;
+    expect(draftSpoken(old, 'framework')).toBe(false);
+    expect(last(ok(submit(old, 'Demand', at(40))))).not.toHaveProperty('voice');
+  });
+
+  it('keeps the mark through a later save without it, which is what a refreshed screen sends', () => {
+    let s = saveDraft(toFramework(), 'framework', 'so um demand', at(30), true);
+    s = saveDraft(s, 'framework', 'so um demand, and I typed this', at(35));
+    expect(draftSpoken(s, 'framework')).toBe(true);
+    expect(last(ok(submit(s, 'so um demand, and I typed this', at(40))))).toMatchObject({ kind: 'framework', voice: true });
+  });
+
+  it('ignores a spoken save for a box that is not open, exactly as a typed one is ignored', () => {
+    const s = toFramework();
+    expect(saveDraft(s, 'recommendation', 'so um open it', at(30), true)).toBe(s);
+    const paused = ok(pause(s, at(30)));
+    expect(saveDraft(paused, 'framework', 'so um', at(31), true)).toBe(paused);
+  });
+
+  it('hands in as spoken when the member says so, or when the saved draft was spoken, and as typed otherwise', () => {
+    // The framework, the brainstorm and the recommendation, each three ways.
+    const cases: [string, () => SessionState, 'framework' | 'brainstorm' | 'recommendation'][] = [
+      ['framework', toFramework, 'framework'],
+      ['brainstorm', toBrainstormWrite, 'brainstorm'],
+      ['recommendation', toRecommendWrite, 'recommendation'],
+    ];
+    for (const [name, to, key] of cases) {
+      const now = at(100);
+      expect(last(ok(submit(to(), 'said it', now, true))), name).toMatchObject({ kind: key, text: 'said it', voice: true, timedOut: false });
+      expect(last(ok(submit(saveDraft(to(), key, 'said it', at(90), true), 'said it', now))), name).toMatchObject({ kind: key, voice: true });
+      const typed = last(ok(submit(saveDraft(to(), key, 'typed it', at(90)), 'typed it', now)));
+      expect(typed, name).toEqual({ kind: key, text: 'typed it', at: now, timedOut: false });
+      expect(last(ok(submit(to(), 'typed it', now, false))), name).not.toHaveProperty('voice');
+    }
+  });
+
+  it('clears the mark when the draft is handed in, so it cannot reach the next piece of writing', () => {
+    let s = saveDraft(toFramework(), 'framework', 'so um demand', at(30), true);
+    s = ok(submit(s, 'so um demand', at(40)));
+    expect(s.draftVoice).toBeUndefined();
+    // The next box in the same stage, the direction, starts typed.
+    s = ok(userSays(s, 'I would start with demand', at(50)));
+    expect(s.messages.at(-1)).not.toHaveProperty('voice');
+    expect(s.submissions.find((x) => x.kind === 'direction')).not.toHaveProperty('voice');
+    // A second brainstorm draft after a spoken one was handed in starts typed too.
+    let b = saveDraft(toBrainstormWrite(), 'brainstorm', 'so um price', at(65), true);
+    b = ok(submit(b, 'so um price', at(70)));
+    expect(draftSpoken(b, 'brainstorm')).toBe(false);
+  });
+
+  it('clears the mark when the draft is emptied', () => {
+    let s = saveDraft(toFramework(), 'framework', 'so um demand', at(30), true);
+    s = saveDraft(s, 'framework', '', at(35));
+    expect(s.drafts.framework).toBeUndefined();
+    expect(s.draftVoice).toBeUndefined();
+    s = saveDraft(s, 'framework', 'Demand, supply, cost', at(40));
+    expect(last(ok(submit(s, 'Demand, supply, cost', at(45))))).not.toHaveProperty('voice');
+  });
+
+  it('clears the mark when a chat message is sent, and marks that message spoken', () => {
+    let s = saveDraft(start(), 'clarify', 'so um who pays', at(5), true);
+    s = ok(userSays(s, 'so um who pays', at(6))); // sent without the flag, as after a refresh
+    expect(s.messages.at(-1)).toMatchObject({ from: 'user', voice: true });
+    expect(s.draftVoice).toBeUndefined();
+    s = ok(userSays(s, 'And how long do they stay?', at(7)));
+    expect(s.messages.at(-1)).not.toHaveProperty('voice');
+    let e = saveDraft(toExhibits(plan(2), 30), 'exhibit', 'so um the off peak', at(40), true);
+    e = ok(userSays(e, 'so um the off peak', at(41)));
+    expect(e.messages.at(-1)).toMatchObject({ voice: true });
+    expect(draftSpoken(e, 'exhibit')).toBe(false);
+  });
+
+  it('hands a spoken draft in as spoken when the clock takes it', () => {
+    let s = saveDraft(toBrainstormWrite(), 'brainstorm', 'so um price and volume', at(140), true);
+    s = settle(s, at(200)); // grace to 180s, then the clock
+    expect(s.stage).toBe('recommend_think');
+    expect(s.submissions.find((x) => x.kind === 'brainstorm')).toEqual({ kind: 'brainstorm', text: 'so um price and volume', at: at(180), timedOut: true, voice: true });
+    let t = saveDraft(toBrainstormWrite(), 'brainstorm', 'Price and volume', at(140));
+    t = settle(t, at(200));
+    expect(t.submissions.find((x) => x.kind === 'brainstorm')).toEqual({ kind: 'brainstorm', text: 'Price and volume', at: at(180), timedOut: true });
+  });
+
+  it('hands a spoken draft in as spoken at the 30-minute end and when the member ends the case early', () => {
+    const spoken = saveDraft(toRecommendWrite(), 'recommendation', 'so um open it', at(100), true);
+    const ended = ok(endEarly(spoken, at(110)));
+    expect(last(ended)).toMatchObject({ kind: 'recommendation', text: 'so um open it', timedOut: true, voice: true });
+    // The 30 minutes: a case with no plan left to it but the recommendation, timed out by the limit itself.
+    const limited = { ...spoken, plan: { ...spoken.plan, limitMs: sec(150) } };
+    const s = settle(limited, at(400));
+    expect(s.endReason).toBe('time_limit');
+    expect(last(s)).toMatchObject({ kind: 'recommendation', timedOut: true, voice: true });
+  });
+
+  it('marks the direction spoken if any direction message was spoken, whichever came first', () => {
+    const direction = (s: SessionState) => s.submissions.find((x) => x.kind === 'direction');
+    let s = ok(userSays(toDirection(), 'I would start with demand', at(70)));
+    expect(direction(s)).not.toHaveProperty('voice');
+    s = ok(userSays(s, 'so um and then supply', at(80), true));
+    expect(direction(s)).toMatchObject({ text: 'I would start with demand\nso um and then supply', voice: true });
+    expect(s.submissions.filter((x) => x.kind === 'direction')).toHaveLength(1); // still one piece, counted once
+    let t = ok(userSays(toDirection(), 'so um demand first', at(70), true));
+    expect(direction(t)).toMatchObject({ voice: true });
+    t = ok(userSays(t, 'Then supply.', at(80)));
+    expect(direction(t)).toMatchObject({ voice: true }); // any spoken word marks the whole piece
+    expect(t.messages.at(-1)).not.toHaveProperty('voice'); // and the typed message is still a typed message
+    // A spoken direction draft sent after a refresh, and one the clock takes.
+    let r = saveDraft(toDirection(), 'direction', 'so um demand', at(70), true);
+    r = ok(userSays(r, 'so um demand', at(75)));
+    expect(direction(r)).toMatchObject({ voice: true });
+    let c = saveDraft(toDirection(), 'direction', 'so um and then supply', at(195), true);
+    c = settle(c, at(260)); // planned to 200s, grace to 230s
+    expect(c.stage).toBe('exhibits');
+    expect(c.submissions.filter((x) => x.kind === 'direction').at(-1)).toMatchObject({ text: 'so um and then supply', timedOut: true, voice: true });
+  });
+
+  it('is run by the same clock windows, and the same plan, as everything else', () => {
+    expect([WRITING_GRACE_MS, DRAFT_ACTIVE_MS, PROGRESS_WINDOW_MS]).toEqual([sec(30), sec(20), sec(60)]);
+    expect(PLANNED_MS).toEqual({
+      prompt: sec(180),
+      framework_think: sec(90),
+      framework_write: sec(180),
+      exhibits: sec(900),
+      brainstorm_think: sec(30),
+      brainstorm_write: sec(90),
+      recommend_think: sec(30),
+      recommend_write: sec(90),
+    });
+  });
+
+  /**
+   * One case through every writing stage: the framework, the direction (into its grace, then taken by the clock), the discussion, the
+   * brainstorm (into its grace, then taken by the clock) and the recommendation (left idle, so it ends on time). Every save, hand-in
+   * and message is spoken or typed by `voice`. Each request is settled first, as the function does.
+   */
+  const replay = (voice: boolean) => {
+    let s = start(plan(1));
+    const rows: [number, string, number, number, number][] = [];
+    const act = (t: number, f: (x: SessionState) => SessionState) => {
+      s = f(settle(s, at(t)));
+      const d = deadlines(s, s.stage, s.stageStartedAt);
+      rows.push([t, s.stage, (stageEndsAt(s) - T0) / 1000, (d.soft - T0) / 1000, (d.hard - T0) / 1000]);
+    };
+    act(10, (x) => ok(ready(x, at(10))));
+    act(20, (x) => ok(ready(x, at(20))));
+    act(100, (x) => saveDraft(x, 'framework', 'Demand', at(100), voice));
+    act(150, (x) => saveDraft(x, 'framework', 'Demand, supply', at(150), voice));
+    act(160, (x) => ok(submit(x, 'Demand, supply, cost', at(160), voice)));
+    act(170, (x) => ok(userSays(x, 'I would start with demand', at(170), voice)));
+    act(190, (x) => saveDraft(x, 'direction', 'and then supply', at(190), voice));
+    act(205, (x) => x);
+    act(215, (x) => saveDraft(x, 'direction', 'and then supply, because', at(215), voice));
+    act(235, (x) => x);
+    act(250, (x) => saveDraft(x, 'exhibit', 'off-peak', at(250), voice));
+    act(260, (x) => ok(userSays(x, 'off-peak occupancy is the problem', at(260), voice)));
+    act(300, (x) => ok(moveOn(x, at(300))));
+    act(310, (x) => ok(ready(x, at(310))));
+    act(330, (x) => saveDraft(x, 'brainstorm', 'Price', at(330), voice));
+    act(385, (x) => saveDraft(x, 'brainstorm', 'Price, volume, mix', at(385), voice));
+    act(440, (x) => x);
+    act(470, (x) => x);
+    act(500, (x) => saveDraft(x, 'recommendation', 'Open it', at(500), voice));
+    act(560, (x) => x);
+    return { state: s, rows };
+  };
+
+  it('leaves a typed case on exactly the clock it ran on before this change', () => {
+    // Read off this same replay on origin/main at 2eda643, before any of issue #274 was written: [seconds in, stage, ends at, soft, hard].
+    const BEFORE: [number, string, number, number, number][] = [
+      [10, 'framework_think', 100, 100, 100],
+      [20, 'framework_write', 200, 200, 230],
+      [100, 'framework_write', 200, 200, 230],
+      [150, 'framework_write', 200, 200, 230],
+      [160, 'framework_write', 200, 200, 230],
+      [170, 'framework_write', 200, 200, 230],
+      [190, 'framework_write', 230, 200, 230],
+      [205, 'framework_write', 230, 200, 230],
+      [215, 'framework_write', 230, 200, 230],
+      [235, 'exhibits', 1130, 1130, 1560],
+      [250, 'exhibits', 1130, 1130, 1560],
+      [260, 'exhibits', 1130, 1130, 1560],
+      [300, 'brainstorm_think', 330, 330, 330],
+      [310, 'brainstorm_write', 400, 400, 430],
+      [330, 'brainstorm_write', 400, 400, 430],
+      [385, 'brainstorm_write', 430, 400, 430],
+      [440, 'recommend_think', 460, 460, 460],
+      [470, 'recommend_write', 550, 550, 580],
+      [500, 'recommend_write', 550, 550, 580],
+      [560, 'done', 550, 1800, 1800],
+    ];
+    const typed = replay(false);
+    expect(typed.rows).toEqual(BEFORE);
+    expect(typed.state.draftVoice).toBeUndefined();
+    expect(typed.state.submissions.some((x) => x.voice) || typed.state.messages.some((m) => m.voice)).toBe(false);
+  });
+
+  it('runs a spoken case on the same clock as a typed one, and marks every piece of it spoken', () => {
+    const typed = replay(false);
+    const spoken = replay(true);
+    expect(spoken.rows).toEqual(typed.rows); // speaking moves the clock exactly as typing does: no further, no sooner
+    const unmarked = (s: SessionState) => ({
+      ...s,
+      draftVoice: undefined,
+      messages: s.messages.map(({ voice: _v, ...rest }) => rest),
+      submissions: s.submissions.map(({ voice: _v, ...rest }) => rest),
+    });
+    expect(unmarked(spoken.state)).toEqual(unmarked(typed.state));
+    expect(spoken.state.submissions.map((x) => [x.kind, x.timedOut, x.voice])).toEqual([
+      ['framework', false, true],
+      ['direction', false, true],
+      ['direction', true, true],
+      ['brainstorm', true, true],
+      ['recommendation', true, true],
+    ]);
+  });
+
+  /**
+   * Route A of the issue, from the engine's side: the screen saves what is in the box plus the words still being heard, as an ordinary
+   * spoken draft, while the member talks. Nothing new reaches `stageEndsAt`; these hold that the existing rule gives a speaker the grace
+   * a typist gets, on the same condition, never past `hard`, and nothing at all where drafts never touched the clock.
+   */
+  it('gives someone speaking at the buzzer the grace a typist gets, and no more', () => {
+    // Words heard every 4 seconds through the last 20 seconds before the planned end (150s), nothing newly typed.
+    let s = saveDraft(toBrainstormWrite(), 'brainstorm', 'Price', at(70));
+    expect(stageEndsAt(s)).toBe(at(150)); // idle: the planned end
+    for (let t = 132; t <= 148; t += 4) s = saveDraft(settle(s, at(t)), 'brainstorm', `Price, and volume ${t}`, at(t), true);
+    expect(stageEndsAt(s)).toBe(at(180)); // the 30 seconds' grace
+    for (let t = 152; t <= 176; t += 4) s = saveDraft(settle(s, at(t)), 'brainstorm', `Price, and volume ${t}`, at(t), true);
+    expect(stageEndsAt(s)).toBe(at(180)); // still talking: never past the latest end
+    s = settle(s, at(181));
+    expect(s.stage).toBe('recommend_think');
+    expect(s.submissions.at(-1)).toMatchObject({ kind: 'brainstorm', text: 'Price, and volume 176', at: at(180), timedOut: true, voice: true });
+  });
+
+  it('gives no grace to a speaker who stopped before the last 20 seconds, as for a typist', () => {
+    const s = saveDraft(toBrainstormWrite(), 'brainstorm', 'so um price', at(125), true);
+    expect(stageEndsAt(s)).toBe(at(150));
+  });
+
+  it('does nothing to the clock while paused, in a learning case, or on the prompt and the exhibits', () => {
+    const paused = ok(pause(toBrainstormWrite(), at(140)));
+    expect(saveDraft(paused, 'brainstorm', 'so um price', at(145), true)).toBe(paused);
+    const learning = ok(ready(ok(ready(newSession(plan(1), T0, 'Prompt text', 'learning'), at(10))), at(20)));
+    const spokenLearning = saveDraft(learning, 'framework', 'so um demand', at(5000), true);
+    expect(settle(spokenLearning, at(99_999))).toBe(spokenLearning); // no clock to run out
+    const prompt = start();
+    expect(stageEndsAt(saveDraft(prompt, 'clarify', 'so um who pays', at(170), true))).toBe(stageEndsAt(prompt));
+    const exhibit = toExhibits(plan(2), 30);
+    expect(stageEndsAt(saveDraft(exhibit, 'exhibit', 'so um the off peak', at(40), true))).toBe(stageEndsAt(exhibit));
   });
 });

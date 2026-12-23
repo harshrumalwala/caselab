@@ -1532,9 +1532,9 @@ export type LiveAction =
   | { type: 'start'; libraryId?: string | null; mode?: LiveMode }
   | { type: 'resume'; sessionId?: string }
   | { type: 'ready'; sessionId: string }
-  | { type: 'submit'; sessionId: string; text: string }
+  | { type: 'submit'; sessionId: string; text: string; voice?: boolean }
   | { type: 'say'; sessionId: string; text: string; voice?: boolean }
-  | { type: 'draft'; sessionId: string; key: DraftKey; text: string }
+  | { type: 'draft'; sessionId: string; key: DraftKey; text: string; voice?: boolean }
   | { type: 'scratch'; sessionId: string; text: string }
   | { type: 'next'; sessionId: string }
   | { type: 'pause'; sessionId: string }
@@ -1627,7 +1627,7 @@ export async function handleLive(userId: string, action: LiveAction, deps: LiveD
     case 'ready':
       return sayOk(await mutate((st, now) => withState(st, ready(st.state, now))));
     case 'submit':
-      return sayOk(await mutate((st, now) => withState(st, submit(st.state, action.text, now))));
+      return sayOk(await mutate((st, now) => withState(st, submit(st.state, action.text, now, action.voice === true))));
     case 'next':
       return sayOk(await mutate((st, now) => withState(st, moveOn(st.state, now))));
     case 'pause':
@@ -1639,7 +1639,7 @@ export async function handleLive(userId: string, action: LiveAction, deps: LiveD
     case 'draft':
     case 'scratch': {
       const r = await mutate((st, now) => {
-        const state = action.type === 'draft' ? saveDraft(st.state, action.key, action.text, now) : saveScratchpad(st.state, action.text);
+        const state = action.type === 'draft' ? saveDraft(st.state, action.key, action.text, now, action.voice === true) : saveScratchpad(st.state, action.text);
         return state === st.state ? st : { ...st, state };
       });
       return typeof r === 'string' ? refuse(r) : { status: 'saved', serverNow: deps.now() };
