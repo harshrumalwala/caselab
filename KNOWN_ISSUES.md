@@ -1228,6 +1228,8 @@ caught by `signposted` — and the run found one defect, which is issue #259 (be
 ## Speaking into a live case (issue #272, 2026-12-13)
 
 Built, tested and merged; **never used in a real browser**. That is the headline, and it was the issue's own criterion 23.
+*Update 2026-12-23:* the owner tried it on `main` and said *"it works, the speak feature"* (quoted in #275). Which browser, whether
+the pack was already there, and which of the checks below that covered was not recorded, so the list stands until someone says.
 
 - **Every test of the microphone runs against a fake.** jsdom has no `SpeechRecognition` at all, so `src/test/fakeSpeech.ts` stands in
   for it everywhere, and `src/data/speech.test.ts` drives the adapter with a stand-in constructor rather than a browser. What the fake
@@ -1275,7 +1277,7 @@ member sees changed. What is open:
 - **Speaking counts as working only once the screen saves what it hears (route A).** The engine was left alone: the grace goes to a
   draft saved in the last 20 seconds, and a spoken draft is saved by the same `draft` request as a typed one. That only helps a member
   who is mid-sentence at the buzzer if the screen saves the box plus the words still being recognised while they talk, which is #275's
-  job. Until #275 there is no microphone on a hand-in, so nothing is lost meanwhile.
+  job. Until #275 there is no microphone on a hand-in, so nothing is lost meanwhile. *#275 does this; see the next section.*
 - **A draft the clock takes stays in `drafts`, and now so does its spoken mark.** `captureTimedOut` has never cleared the draft (the
   "same words are never saved twice" check exists because of it, since #148), so reading the code, the second brainstorm of a case with
   two opens with the first one's timed-out text in its box. The mark follows the words, which is right for the words, but it means a
@@ -1285,6 +1287,37 @@ member sees changed. What is open:
   so that piece is still left out of delivery. That is the safe side of #273's any-spoken-word rule, and it costs the member delivery
   feedback on that piece.
 
+## Speaking a hand-in (issue #275, 2026-12-23)
+
+The microphone on the framework, "Where would you start?", the brainstorm and the recommendation. Built and tested against the fake
+recogniser and the in-memory engine; **never used in a real browser** when written. It must not merge before #274 is merged and
+`live-case` is deployed, or a spoken hand-in reaches a function that drops the `voice` flag.
+
+- **The real-microphone check (#275 criterion 17) is owed**, on the PR's Vercel preview: words arriving on each of the four boxes,
+  speaking through the end of a timed writing stage into its grace, Hand in pressed mid-sentence, a typed case unchanged, and 1440 and
+  375 in light and dark. Nothing here has seen the `WriteBox` button row with the microphone in it at 375.
+- **What is lost at the buzzer is what was said after the last save: at most `SPOKEN_SAVE_MS` (3 s).** While listening, the box plus
+  the words still being recognised is saved at least every 3 seconds, and nothing is accepted after the stage ends, for anyone. The
+  test that measures it (`src/features/live/speakHandIns.test.tsx`, a new guess every second) loses the last 2 seconds. A shorter
+  interval loses less and costs more requests (1.5 s would be about 40 a minute). For comparison, a typist who never pauses for a
+  second loses everything since their last pause, because `useAutosave` waits for a second of quiet; that was left alone on purpose
+  (#275 criterion 11: nothing changes for a member who never presses the microphone).
+- **A refresh while speaking brings back the words that were still being heard as ordinary text.** The draft held them, the recogniser
+  went with the page, and they come back in the box where the member can edit them. They are the recogniser's guess at the time of
+  the last save, which it might have revised a moment later. The draft stays marked spoken on the server.
+- **Hand in pressed while listening hands in the words still being heard if no last words arrive within 1.5 s** (`TAIL_WAIT_MS`). The
+  same guess caveat applies, and it is the same text the draft already held. Not seen in a browser: whether Chrome's `stop()` delivers
+  its last result inside that wait.
+- **Send now stops the microphone on the two #272 boxes as well.** Send pressed while listening stops it, waits for the last words
+  and sends the whole sentence, the same as Hand in (one shared `useSpokenBox`). Before, the microphone stayed on after Send and a
+  sentence still being spoken landed in the emptied box as the start of the next message. A member who wants to keep talking presses
+  Speak again.
+- **Anything the recogniser hears marks the box spoken**, even a guess that is never committed. That is the safe side of the
+  any-spoken-word rule, and it matches the server, which marks the draft as soon as a save holds a guessed word.
+- **About 20 draft requests a minute while words are being heard**, none while the microphone is off or nothing is heard. Each is a
+  function call with a session read and write and no model call. `MAX_ACTIONS` (3,000 per case) is far off; the project's Supabase
+  invocation quota has not been checked.
+
 ## Unverified user-side checks left open
 
 - Whether the "someone said yes" notification email arrives (the owner confirmed the sign-up email flow; whether the "asked you" request email was checked is not known).
@@ -1292,7 +1325,8 @@ member sees changed. What is open:
 - Whether Learning mode works end to end on the live site (see above).
 - **The microphone in the live case has never been used in a browser** (issue #272, 2026-12-13): no words have arrived from a real
   microphone, the language-pack download has never been seen, and permission-denied has never been refused by a person. See the
-  section above for the whole list.
+  section above for the whole list. The owner said it works on `main` on 2026-12-23, with no detail recorded. The four hand-in boxes
+  (issue #275) have not been used in a browser at all.
 
 ## Process
 

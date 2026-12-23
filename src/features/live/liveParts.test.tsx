@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { LiveView, PublicExhibit } from '../../data/liveCase';
 import { fakeSpeech, type FakeSpeech } from '../../test/fakeSpeech';
-import { ChatInput, ClockBar, ExhibitView } from './liveParts';
+import { ChatInput, ClockBar, ExhibitView, SPOKEN_SAVE_MS, WriteBox } from './liveParts';
 import { DICTATION_COPY, SILENCE_MS, TAIL_WAIT_MS } from './useDictation';
 
 const exhibit = (over: Partial<PublicExhibit> = {}): PublicExhibit => ({
@@ -551,45 +551,70 @@ describe('the progress strip of a live case', () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Speaking into a chat box (issue #272)
+// Speaking into a box (issues #272 and #275)
 // ---------------------------------------------------------------------------------------------------------------------------
 // jsdom has no recogniser of its own, so all of this runs against `fakeSpeech`. The real thing is used in a browser before release.
+//
+// #272 put the microphone on the two chat boxes; #275 put it on the hand-in boxes too. Every rule #272 settled is run here against
+// both kinds of box: `ChatInput` (the clarifying questions, the exhibit discussion and "Where would you start?") and `WriteBox` (the
+// framework, the brainstorm and the recommendation).
 
-/** The box as the two conversational stages render it, with a recogniser the test drives. */
-function box(over: { speech?: FakeSpeech | null; initial?: string; busy?: boolean } = {}) {
+type BoxKind = 'chat' | 'write';
+
+/** The box as the case renders it, with a recogniser the test drives. `sent` is what was sent or handed in, with its spoken mark. */
+function renderBox(over: { kind?: BoxKind; speech?: FakeSpeech | null; initial?: string; busy?: boolean } = {}) {
   const sent: [string, boolean | undefined][] = [];
-  const drafted: [string, string][] = [];
+  const drafted: [string, string, boolean | undefined][] = [];
   const speech = over.speech === undefined ? fakeSpeech() : over.speech;
+  const onDraft = (k: string, t: string, voice?: boolean) => {
+    drafted.push([k, t, voice]);
+    return Promise.resolve();
+  };
   const view = render(
-    <ChatInput
-      draftKey="clarify"
-      initial={over.initial ?? ''}
-      label="Ask a clarifying question"
-      placeholder="What would you like to know?"
-      busy={over.busy ?? false}
-      onSend={(t, voice) => sent.push([t, voice])}
-      onDraft={(k, t) => {
-        drafted.push([k, t]);
-        return Promise.resolve();
-      }}
-      speech={speech}
-    />,
+    over.kind === 'write' ? (
+      <WriteBox
+        draftKey="framework"
+        initial={over.initial ?? ''}
+        label="Your framework"
+        placeholder="Write your framework."
+        submitLabel="Hand in framework"
+        busy={over.busy ?? false}
+        onSubmit={(t, voice) => sent.push([t, voice])}
+        onDraft={onDraft}
+        speech={speech}
+      />
+    ) : (
+      <ChatInput
+        draftKey="clarify"
+        initial={over.initial ?? ''}
+        label="Ask a clarifying question"
+        placeholder="What would you like to know?"
+        busy={over.busy ?? false}
+        onSend={(t, voice) => sent.push([t, voice])}
+        onDraft={onDraft}
+        speech={speech}
+      />
+    ),
   );
-  return { ...view, sent, drafted, speech: speech as FakeSpeech };
+  return { ...view, sent, drafted, speech: speech as FakeSpeech, key: over.kind === 'write' ? 'framework' : 'clarify' };
 }
 
 const micOn = () => screen.findByRole('button', { name: /turn the microphone on/ });
 const typing = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 /** Lets the availability answer and anything else already queued settle. */
 const settle = () => act(async () => undefined);
+/** The button that sends or hands in, on either kind of box. */
+const handInButton = () => screen.getByRole('button', { name: /^(Send|Hand in framework)$/ });
 
-describe('speaking into a live case chat box', () => {
+describe.each<BoxKind>(['chat', 'write'])('speaking into a live case box (%s)', (kind) => {
+  const box = (over: Parameters<typeof renderBox>[0] = {}) => renderBox({ kind, ...over });
+
   it('offers no microphone, and says nothing about one, where the browser has no on-device recognition', async () => {
     box({ speech: null });
     await settle();
     expect(screen.queryByRole('button', { name: /microphone/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/language pack/i)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Send/ })).toBeInTheDocument();
+    expect(handInButton()).toBeInTheDocument();
   });
 
   it('offers no microphone where recognition is unavailable here', async () => {
@@ -622,8 +647,11 @@ describe('speaking into a live case chat box', () => {
     act(() => b.speech.say('what is driving the drop'));
     expect(typing()).toHaveValue('what is driving the drop');
     expect(b.sent).toEqual([]);
-    await userEvent.click(screen.getByRole('button', { name: /Send/ }));
-    expect(b.sent).toEqual([['what is driving the drop', true]]);
+    await userEvent.click(handInButton());
+    // Send (or Hand in) while it is listening stops it and waits for its last words (issue #275), then sends: only the member's press sends
+    expect(b.speech.stopped).toBe(1);
+    act(() => b.speech.end());
+    await waitFor(() => expect(b.sent).toEqual([['what is driving the drop', true]]));
   });
 
   it('adds to what is in the box, and lets typing win over anything the recogniser says next', async () => {
@@ -639,8 +667,10 @@ describe('speaking into a live case chat box', () => {
   it('marks a message the member typed as typed, even with the microphone on', async () => {
     const b = box();
     await userEvent.click(await micOn());
-    await userEvent.type(typing(), 'who are the competitors{Enter}');
-    expect(b.sent).toEqual([['who are the competitors', false]]);
+    await userEvent.type(typing(), 'who are the competitors');
+    await userEvent.click(handInButton());
+    act(() => b.speech.end()); // the press stopped the microphone, which had heard nothing
+    await waitFor(() => expect(b.sent).toEqual([['who are the competitors', false]]));
   });
 
   it('shows what it is hearing without putting it in the box, and does not announce it', async () => {
@@ -715,7 +745,7 @@ describe('speaking into a live case chat box', () => {
     b.unmount();
     expect(b.speech.stopped).toBe(1);
     act(() => b.speech.say('and falling'));
-    await waitFor(() => expect(b.drafted.at(-1)).toEqual(['clarify', 'margins are thin and falling']));
+    await waitFor(() => expect(b.drafted.at(-1)).toEqual([b.key, 'margins are thin and falling', true]));
   });
 
   it('cuts the recogniser off if no last words arrive after the box has gone', async () => {
@@ -760,7 +790,7 @@ describe('speaking into a live case chat box', () => {
     act(() => b.speech.fail('other'));
     expect(screen.getByText(DICTATION_COPY.stopped)).toBeInTheDocument();
     expect(typing()).toHaveValue('the fixed costs are the issue');
-    expect(screen.getByRole('button', { name: /Send/ })).toBeEnabled();
+    expect(handInButton()).toBeEnabled();
   });
 
   it('says nothing at all when it simply heard nothing', async () => {
@@ -811,5 +841,212 @@ describe('speaking into a live case chat box', () => {
       expect(typing()).toHaveValue('half a question');
       cleanup();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// What #275 adds: spoken is remembered as spoken, speaking counts as working, and Hand in takes the whole sentence
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** Moves the fake clock on, and lets the saves it sets off reach the recorder. */
+const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+describe.each<BoxKind>(['chat', 'write'])('a spoken answer in a live case box (%s)', (kind) => {
+  const box = (over: Parameters<typeof renderBox>[0] = {}) => renderBox({ kind, ...over });
+  const fake = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  /** Presses the microphone once its availability has been answered (works under fake timers, where `findBy` would wait forever). */
+  const pressMic = async () => {
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole('button', { name: /turn the microphone on/ }));
+  };
+
+  it('marks every save and the hand-in spoken once a word was spoken, and keeps a typed box typed', async () => {
+    fake();
+    try {
+      const typed = box();
+      await act(async () => undefined);
+      fireEvent.change(typing(), { target: { value: 'Revenue and cost' } });
+      await advance(1000);
+      expect(typed.drafted).toEqual([[typed.key, 'Revenue and cost', undefined]]);
+      fireEvent.click(handInButton());
+      expect(typed.sent).toEqual([['Revenue and cost', false]]);
+      cleanup();
+
+      const said = box();
+      await pressMic();
+      act(() => said.speech.say('revenue and cost'));
+      await advance(1000);
+      expect(said.drafted).toEqual([[said.key, 'revenue and cost', true]]);
+      // a typed word afterwards does not unmark it: any spoken word marks the whole piece
+      fireEvent.click(screen.getByRole('button', { name: /the microphone is on/ }));
+      act(() => said.speech.end());
+      fireEvent.change(typing(), { target: { value: 'revenue and cost, then demand' } });
+      await advance(1000);
+      expect(said.drafted.at(-1)).toEqual([said.key, 'revenue and cost, then demand', true]);
+      fireEvent.click(handInButton());
+      expect(said.sent).toEqual([['revenue and cost, then demand', true]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never hands in on its own, whatever the recogniser hears', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('hand in'));
+    act(() => b.speech.say('send\n'));
+    act(() => b.speech.end());
+    expect(typing().value).toMatch(/^hand in send/);
+    await settle();
+    expect(b.sent).toEqual([]);
+  });
+
+  it('saves the words still being heard as a spoken draft while listening, at least every few seconds, and never puts them in the box', async () => {
+    fake();
+    try {
+      const b = box({ initial: 'Profit first.' });
+      await pressMic();
+      // one long sentence, nothing committed, a new guess every half second for ten seconds
+      const words = 'so I would split it into revenue and cost and then look at price and volume on the revenue side'.split(' ');
+      for (let i = 1; i <= 20; i++) {
+        act(() => b.speech.hear(words.slice(0, i).join(' ')));
+        await advance(500);
+        expect(typing()).toHaveValue('Profit first.'); // what is being heard is never in the box
+      }
+      // saved at least every SPOKEN_SAVE_MS, not once a second: about three saves in ten seconds
+      expect(b.drafted.length).toBeGreaterThanOrEqual(Math.floor(10_000 / SPOKEN_SAVE_MS));
+      expect(b.drafted.length).toBeLessThanOrEqual(Math.ceil(10_000 / SPOKEN_SAVE_MS));
+      for (const [key, text, voice] of b.drafted) {
+        expect(key).toBe(b.key);
+        expect(text.startsWith('Profit first. so I would')).toBe(true);
+        expect(voice).toBe(true);
+      }
+      // typing while it listens wins: the box takes the keystrokes, and the next save is the box plus what is being heard
+      fireEvent.change(typing(), { target: { value: 'Profit first. Then cost.' } });
+      act(() => b.speech.hear('and the market'));
+      expect(typing()).toHaveValue('Profit first. Then cost.');
+      await advance(SPOKEN_SAVE_MS);
+      expect(b.drafted.at(-1)).toEqual([b.key, 'Profit first. Then cost. and the market', true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves nothing extra, and sends nothing new, for a member who never presses the microphone', async () => {
+    fake();
+    try {
+      const keystrokes = async () => {
+        await act(async () => undefined);
+        let value = '';
+        for (const ch of 'Demand, supply and cost') {
+          value += ch;
+          fireEvent.change(typing(), { target: { value } });
+          await advance(150);
+        }
+        await advance(60_000); // a minute of nothing
+        fireEvent.click(handInButton());
+      };
+      const withMic = box();
+      await keystrokes();
+      expect(screen.getByRole('button', { name: /turn the microphone on/ })).toBeInTheDocument(); // it was there, unpressed
+      const runs = { drafted: withMic.drafted, sent: withMic.sent, started: withMic.speech.started };
+      cleanup();
+      const without = box({ speech: null });
+      await keystrokes();
+      without.unmount(); // both boxes have gone, so both have made their last save
+      await act(async () => undefined);
+      expect(runs.started).toBe(0);
+      expect(runs.drafted).toEqual(without.drafted);
+      expect(runs.drafted[0]).toEqual([runs.drafted[0][0], 'Demand, supply and cost', undefined]); // one save, once typing stopped
+      expect(runs.drafted.every(([, , voice]) => voice === undefined)).toBe(true);
+      expect(runs.sent).toEqual(without.sent);
+      expect(runs.sent).toEqual([['Demand, supply and cost', false]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hands in the whole sentence when pressed mid-sentence, and shows it is busy while the last words come', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('we should not'));
+    act(() => b.speech.hear('open the'));
+    await userEvent.click(handInButton());
+    expect(b.speech.stopped).toBe(1);
+    expect(b.sent).toEqual([]);
+    expect(handInButton()).toBeDisabled();
+    expect(handInButton()).toHaveAttribute('aria-busy', 'true');
+    // the recogniser commits the rest of the sentence after the press, then ends
+    act(() => b.speech.say('open the hotel yet'));
+    act(() => b.speech.end());
+    await waitFor(() => expect(b.sent).toEqual([['we should not open the hotel yet', true]]));
+    expect(handInButton()).not.toHaveAttribute('aria-busy');
+    // nothing of that sentence is left over for the next piece of writing
+    expect(typing()).toHaveValue(kind === 'chat' ? '' : 'we should not open the hotel yet');
+    expect(screen.getByRole('button', { name: /turn the microphone on/ })).toBeInTheDocument();
+  });
+
+  it('hands in what was heard if the last words never come, after a bounded wait', async () => {
+    fake();
+    try {
+      const b = box();
+      await pressMic();
+      act(() => b.speech.say('we should not'));
+      act(() => b.speech.hear('open it'));
+      fireEvent.click(handInButton());
+      await advance(TAIL_WAIT_MS - 1);
+      expect(b.sent).toEqual([]);
+      expect(b.speech.aborted).toBe(0);
+      await advance(1);
+      expect(b.speech.aborted).toBe(1);
+      expect(b.sent).toEqual([['we should not open it', true]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hands in the words being heard in an empty box', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    expect(handInButton()).toBeDisabled();
+    act(() => b.speech.hear('demand first'));
+    expect(handInButton()).toBeEnabled();
+    await userEvent.click(handInButton());
+    act(() => b.speech.end()); // nothing more was committed
+    await waitFor(() => expect(b.sent).toEqual([['demand first', true]]));
+  });
+
+  it('hands nothing in, and keeps the last words as the draft, when the stage takes the box away while it waits', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('margins are thin'));
+    await userEvent.click(handInButton());
+    act(() => b.speech.say('and falling'));
+    b.unmount();
+    await waitFor(() => expect(b.drafted.at(-1)).toEqual([b.key, 'margins are thin and falling', true]));
+    expect(b.sent).toEqual([]);
+  });
+
+  it.runIf(kind === 'chat')('starts typed again after a spoken message is sent', async () => {
+    const b = box();
+    await userEvent.click(await micOn());
+    act(() => b.speech.say('who pays'));
+    await userEvent.click(handInButton());
+    act(() => b.speech.end());
+    await waitFor(() => expect(b.sent).toEqual([['who pays', true]]));
+    await userEvent.type(typing(), 'and how much{Enter}');
+    expect(b.sent).toEqual([
+      ['who pays', true],
+      ['and how much', false],
+    ]);
+  });
+
+  it.runIf(kind === 'write')('keeps the line that says it is saved as it goes, beside the microphone and the hand-in button', async () => {
+    box();
+    const mic = await micOn();
+    expect(screen.getByText('Saved as you type. If time runs out, what is here is kept as an unfinished draft.')).toBeInTheDocument();
+    // the microphone and Hand in sit together, so a narrow screen wraps the line above them rather than splitting the two buttons
+    expect(mic.parentElement).toBe(handInButton().parentElement);
+    expect(typing()).toHaveAttribute('maxLength', String(4000));
   });
 });
