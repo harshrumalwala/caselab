@@ -225,7 +225,7 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
             placeholder="What would you like to know before you structure your answer?"
             busy={busy}
             onSend={(t, voice) => void s.say(t, voice)}
-            onDraft={(k, t) => s.saveDraft(k, t)}
+            onDraft={(k, t, voice) => s.saveDraft(k, t, voice)}
             speech={speech}
             extra={
               <Button variant="secondary" onClick={() => void s.ready()} disabled={busy}>
@@ -267,8 +267,9 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
             placeholder={writing.placeholder}
             submitLabel={writing.submit}
             busy={busy}
-            onSubmit={(t) => void s.submit(t)}
-            onDraft={(k, t) => void s.saveDraft(k, t)}
+            onSubmit={(t, voice) => void s.submit(t, voice)}
+            onDraft={(k, t, voice) => s.saveDraft(k, t, voice)}
+            speech={speech}
           />
           {view.scratchpad && (
             <details className="rounded-2xl border border-line bg-surface p-4">
@@ -288,8 +289,9 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
             label="Where would you start?"
             placeholder="Where would you start, and what would you want to understand first?"
             busy={busy}
-            onSend={(t) => void s.say(t)}
-            onDraft={(k, t) => void s.saveDraft(k, t)}
+            onSend={(t, voice) => void s.say(t, voice)}
+            onDraft={(k, t, voice) => s.saveDraft(k, t, voice)}
+            speech={speech}
           />
         </div>
       )}
@@ -334,7 +336,7 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
               placeholder={onTable ? EXHIBIT_PLACEHOLDER : DISCUSSION_PLACEHOLDER}
               busy={busy}
               onSend={(t, voice) => void s.say(t, voice)}
-              onDraft={(k, t) => s.saveDraft(k, t)}
+              onDraft={(k, t, voice) => s.saveDraft(k, t, voice)}
               speech={speech}
               extra={
                 <Button variant="secondary" onClick={() => void s.next()} disabled={busy || sayFirst} title={sayFirst ? 'Tell Bucket what you make of it first' : undefined}>
@@ -355,8 +357,9 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
             placeholder={writing.placeholder}
             submitLabel={writing.submit}
             busy={busy}
-            onSubmit={(t) => void s.submit(t)}
-            onDraft={(k, t) => void s.saveDraft(k, t)}
+            onSubmit={(t, voice) => void s.submit(t, voice)}
+            onDraft={(k, t, voice) => s.saveDraft(k, t, voice)}
+            speech={speech}
           />
           {view.stage === 'recommend_write' && <WorkSoFar view={view} />}
         </div>

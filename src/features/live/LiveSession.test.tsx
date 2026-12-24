@@ -1,6 +1,8 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
 import type { LiveView, Message } from '../../data/liveCase';
+import { speechFrom } from '../../data/speech';
 import { fakeSpeech } from '../../test/fakeSpeech';
 import { LiveSessionScreen } from './LiveSession';
 import type { LiveSession } from './useLiveSession';
@@ -67,9 +69,9 @@ describe('the thanks for work handed in, on a thinking stage', () => {
 });
 
 /**
- * The microphone belongs to the two parts of a case that are a conversation (issue #272). The framework, the brainstorm and the
- * recommendation are written hand-ins, and so is "Where would you start?", which sits inside the framework writing stage where the
- * draft drives the 30-second grace.
+ * The microphone was on the two parts of a case that are a conversation (issue #272). Since #274 marks a spoken hand-in spoken and #275
+ * makes speaking count as working, it is on every box the member answers in: the two chat boxes, "Where would you start?", the
+ * framework, the brainstorm and the recommendation. The scratchpad is private notes, and has none.
  */
 describe('which boxes take a spoken answer', () => {
   const screenWith = (over: Partial<LiveView>) => {
@@ -90,18 +92,145 @@ describe('which boxes take a spoken answer', () => {
     expect(screen.getByLabelText('Your thinking')).toBeInTheDocument();
   });
 
-  it('puts none on "Where would you start?", the framework, the brainstorm or the recommendation', async () => {
+  // Issue #275 criterion 1: this was #273's "puts none on ..." test. It now holds the opposite, box by box, and the scratchpad apart.
+  it('puts one on all six boxes the member answers in, in every mode, and none on the scratchpad', async () => {
     const boxes: [Partial<LiveView>, string][] = [
+      [{ stage: 'prompt' }, 'Ask a clarifying question'],
+      [{ stage: 'exhibits', beatsShown: 1, beatsTotal: 3 }, 'Your thinking'],
       [{ stage: 'framework_write', frameworkPhase: 'direction' }, 'Where would you start?'],
       [{ stage: 'framework_write', frameworkPhase: 'framework' }, 'Your framework'],
       [{ stage: 'brainstorm_write' }, 'Your ideas'],
       [{ stage: 'recommend_write' }, 'Your recommendation'],
     ];
-    for (const [over, label] of boxes) {
-      screenWith(over);
-      await act(async () => undefined); // let any availability answer land
-      expect(screen.getByLabelText(label)).toBeInTheDocument();
-      expect(mic()).not.toBeInTheDocument();
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      for (const [over, label] of boxes) {
+        screenWith({ ...over, mode });
+        expect(await screen.findByRole('button', { name: /turn the microphone on/ }), `${label} in ${mode}`).toBeInTheDocument();
+        expect(screen.getByLabelText(label)).toBeInTheDocument();
+        expect(screen.getAllByRole('button', { name: /microphone/i })).toHaveLength(1);
+        cleanup();
+      }
+    }
+    // The scratchpad of the framework thinking stage is private notes: no microphone there, and none anywhere on that stage.
+    screenWith({ stage: 'framework_think' });
+    await act(async () => undefined); // let any availability answer land
+    expect(screen.getByLabelText(/Scratchpad/)).toBeInTheDocument();
+    expect(mic()).not.toBeInTheDocument();
+  });
+
+  it('puts none on any box where the browser cannot recognise speech on the device, and says nothing about it', async () => {
+    for (const [over, label] of [
+      [{ stage: 'framework_write', frameworkPhase: 'framework' }, 'Your framework'],
+      [{ stage: 'framework_write', frameworkPhase: 'direction' }, 'Where would you start?'],
+      [{ stage: 'recommend_write' }, 'Your recommendation'],
+    ] as [Partial<LiveView>, string][]) {
+      for (const speech of [null, fakeSpeech({ availability: 'unavailable' })]) {
+        render(<LiveSessionScreen s={session()} view={liveView(over)} speech={speech} />);
+        await act(async () => undefined);
+        expect(screen.getByLabelText(label)).toBeInTheDocument();
+        expect(mic()).not.toBeInTheDocument();
+        expect(screen.queryByText(/language pack/i)).not.toBeInTheDocument();
+        cleanup();
+      }
+    }
+  });
+});
+
+/** The six boxes, the stage that shows each, and the button that hands in or sends what is in it. */
+const SIX: { over: Partial<LiveView>; label: string; key: string; button: string; via: 'say' | 'submit' }[] = [
+  { over: { stage: 'prompt' }, label: 'Ask a clarifying question', key: 'clarify', button: 'Send', via: 'say' },
+  { over: { stage: 'exhibits', beatsShown: 1, beatsTotal: 3 }, label: 'Your thinking', key: 'exhibit', button: 'Send', via: 'say' },
+  { over: { stage: 'framework_write', frameworkPhase: 'direction' }, label: 'Where would you start?', key: 'direction', button: 'Send', via: 'say' },
+  { over: { stage: 'framework_write', frameworkPhase: 'framework' }, label: 'Your framework', key: 'framework', button: 'Hand in framework', via: 'submit' },
+  { over: { stage: 'brainstorm_write' }, label: 'Your ideas', key: 'brainstorm', button: 'Hand in ideas', via: 'submit' },
+  { over: { stage: 'recommend_write' }, label: 'Your recommendation', key: 'recommendation', button: 'Hand in recommendation', via: 'submit' },
+];
+
+/** A running case that records what the screen asks of it. */
+const recording = () => {
+  const calls = { saveDraft: vi.fn(() => Promise.resolve()), submit: vi.fn(() => Promise.resolve()), say: vi.fn(() => Promise.resolve()) };
+  return { s: { now: NOW, busy: false, pending: null, error: null, ...calls } as unknown as LiveSession, calls };
+};
+
+describe('what each box tells the case about how it was written (issue #275)', () => {
+  it('saves and hands in a spoken piece as spoken, and a typed one as typed, on all six boxes', async () => {
+    for (const b of SIX) {
+      // spoken
+      const spoken = recording();
+      const speech = fakeSpeech({ availability: 'available' });
+      render(<LiveSessionScreen s={spoken.s} view={liveView(b.over)} speech={speech} />);
+      await userEvent.click(await screen.findByRole('button', { name: /turn the microphone on/ }));
+      act(() => speech.say('margins are thin'));
+      await waitFor(() => expect(spoken.calls.saveDraft).toHaveBeenCalledWith(b.key, 'margins are thin', true), { timeout: 2000 });
+      await userEvent.click(screen.getByRole('button', { name: b.button }));
+      act(() => speech.end());
+      await waitFor(() => expect(spoken.calls[b.via]).toHaveBeenCalledWith('margins are thin', true));
+      cleanup();
+
+      // typed, with the microphone there and never pressed
+      const typed = recording();
+      render(<LiveSessionScreen s={typed.s} view={liveView(b.over)} speech={fakeSpeech({ availability: 'available' })} />);
+      await screen.findByRole('button', { name: /turn the microphone on/ });
+      await userEvent.type(screen.getByLabelText(b.label), 'margins are thin');
+      await waitFor(() => expect(typed.calls.saveDraft).toHaveBeenCalled(), { timeout: 2000 });
+      expect(typed.calls.saveDraft.mock.calls.every((c: unknown[]) => c[2] === undefined)).toBe(true);
+      await userEvent.click(screen.getByRole('button', { name: b.button }));
+      expect(typed.calls[b.via]).toHaveBeenCalledWith('margins are thin', false);
+      cleanup();
+    }
+  });
+});
+
+/** A stand-in for the browser's recogniser, to show what the four new boxes ask of the real adapter (`speechFrom`). */
+class StandInRecognition {
+  static asked: { langs: string[]; processLocally: boolean }[] = [];
+  static made: StandInRecognition[] = [];
+  static available(o: { langs: string[]; processLocally: boolean }) {
+    StandInRecognition.asked.push(o);
+    return Promise.resolve('downloadable');
+  }
+  static install(o: { langs: string[]; processLocally: boolean }) {
+    StandInRecognition.asked.push(o);
+    return Promise.resolve(true);
+  }
+  lang = '';
+  continuous = false;
+  interimResults = false;
+  processLocally = false;
+  locallyAtStart: boolean | null = null;
+  onresult: ((e: unknown) => void) | null = null;
+  onerror: ((e: { error: string }) => void) | null = null;
+  onend: (() => void) | null = null;
+  constructor() {
+    StandInRecognition.made.push(this);
+  }
+  start() {
+    this.locallyAtStart = this.processLocally;
+  }
+  stop() {}
+  abort() {}
+}
+
+describe('the four hand-in boxes, on the real adapter', () => {
+  it('recognise on the device only: processLocally on every start, and a missing pack asks for it and falls back to nothing', async () => {
+    for (const b of SIX.slice(2)) {
+      StandInRecognition.asked = [];
+      StandInRecognition.made = [];
+      render(<LiveSessionScreen s={recording().s} view={liveView(b.over)} speech={speechFrom(StandInRecognition)} />);
+      await userEvent.click(await screen.findByRole('button', { name: /turn the microphone on/ }));
+      expect(StandInRecognition.made).toHaveLength(1);
+      expect(StandInRecognition.made[0].locallyAtStart).toBe(true);
+      // no pack: the browser refuses rather than sending the audio anywhere, and the box asks for the pack from the member's own press
+      act(() => {
+        StandInRecognition.made[0].onerror?.({ error: 'service-not-allowed' });
+        StandInRecognition.made[0].onend?.();
+      });
+      expect(await screen.findByText(/one-time language pack keeps your voice on this device/)).toBeInTheDocument();
+      expect(StandInRecognition.made).toHaveLength(1); // nothing started again on its own
+      await userEvent.click(screen.getByRole('button', { name: /Download it/ }));
+      await waitFor(() => expect(StandInRecognition.made).toHaveLength(2));
+      expect(StandInRecognition.made[1].locallyAtStart).toBe(true);
+      expect(StandInRecognition.asked.every((o) => o.processLocally === true)).toBe(true);
       cleanup();
     }
   });

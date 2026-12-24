@@ -144,7 +144,8 @@ export function useLiveSession(repo: LiveCaseRepository) {
     clearError: () => setError(null),
     start: (libraryId: string | null, mode: LiveMode = 'practice') => run(() => repo.start(libraryId, mode)),
     ready: () => run(() => repo.ready(need())),
-    submit: (text: string) => run(() => repo.submit(need(), text)),
+    /** `voice`: some of this hand-in was spoken (issue #275). */
+    submit: (text: string, voice = false) => run(() => repo.submit(need(), text, voice)),
     say: (text: string, voice = false) => run(() => repo.say(need(), text, voice), text),
     next: () => run(() => repo.next(need())),
     pause: () => run(() => repo.pause(need())),
@@ -155,7 +156,8 @@ export function useLiveSession(repo: LiveCaseRepository) {
       last.current.finish = 0;
       return finish();
     },
-    saveDraft: (key: DraftKey, text: string) => repo.saveDraft(need(), key, text).catch(() => undefined),
+    /** `voice`: a spoken word has gone into this draft. The case keeps the mark until the draft is handed in, sent or emptied. */
+    saveDraft: (key: DraftKey, text: string, voice = false) => repo.saveDraft(need(), key, text, voice).catch(() => undefined),
     saveScratchpad: (text: string) => repo.saveScratchpad(need(), text).catch(() => undefined),
     markLogged: async (caseId: string) => {
       await repo.logged(need(), caseId);

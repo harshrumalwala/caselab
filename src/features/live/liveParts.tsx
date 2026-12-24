@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Check, Download, Ellipsis, Mic, MicOff, Send } from 'lucide-react';
+import { Check, Download, Ellipsis, LoaderCircle, Mic, MicOff, Send } from 'lucide-react';
 import type { DraftKey, LiveView, Message, PublicExhibit } from '../../data/liveCase';
 import type { SpeechApi } from '../../data/speech';
 import { LIVE_EXHIBIT_LIMITS, parseSolutionExhibit } from '../../domain/bookSolution';
@@ -11,26 +11,146 @@ import { ExhibitNotWhole } from '../caselog/ExhibitNotWhole';
 import { BucketAvatar } from '../improvement/BucketAvatar';
 import { DICTATION_COPY, useDictation, type Dictation, type DictationStatus } from './useDictation';
 
-/** Saves what is typed a moment after typing stops, and once more when the box goes away, so a refresh or a timeout never loses a draft. */
-export function useAutosave(value: string, save: (text: string) => void, delayMs = 1000): void {
+/**
+ * Saves what is typed a moment after typing stops, and once more when the box goes away, so a refresh or a timeout never loses a draft.
+ *
+ * Given `maxWaitMs`, a value that never stops changing is still saved at least that often. That is for the microphone: the words still
+ * being recognised change many times a second, so waiting for them to stop would save nothing while the member is speaking.
+ */
+export function useAutosave(value: string, save: (text: string) => void, delayMs = 1000, maxWaitMs?: number): void {
   const latest = useRef(value);
   const saved = useRef(value);
   const saver = useRef(save);
+  const maxTimer = useRef(0);
   saver.current = save;
   latest.current = value;
+  const flush = useCallback(() => {
+    window.clearTimeout(maxTimer.current);
+    maxTimer.current = 0;
+    if (latest.current === saved.current) return;
+    saved.current = latest.current;
+    saver.current(latest.current);
+  }, []);
   useEffect(() => {
     if (value === saved.current) return;
-    const timer = window.setTimeout(() => {
-      saved.current = value;
-      saver.current(value);
-    }, delayMs);
+    const timer = window.setTimeout(flush, delayMs);
+    if (maxWaitMs !== undefined && !maxTimer.current) maxTimer.current = window.setTimeout(flush, maxWaitMs);
     return () => window.clearTimeout(timer);
-  }, [value, delayMs]);
+  }, [value, delayMs, maxWaitMs, flush]);
+  useEffect(() => {
+    if (maxWaitMs !== undefined) return;
+    window.clearTimeout(maxTimer.current);
+    maxTimer.current = 0;
+  }, [maxWaitMs]);
   useEffect(
     () => () => {
+      window.clearTimeout(maxTimer.current);
       if (latest.current !== saved.current) saver.current(latest.current);
     },
     [],
+  );
+}
+
+/**
+ * While the microphone is listening, what the box holds plus the words still being recognised is saved at least this often. It is what
+ * makes speaking count as working, exactly as typing does: the save moves the case's "last worked on" time, so someone talking at the
+ * buzzer gets the 30 seconds someone typing at the buzzer gets, and the draft the clock takes holds what they had said (issue #275).
+ */
+export const SPOKEN_SAVE_MS = 3000;
+
+type DraftSaver = (key: DraftKey, text: string, voice?: boolean) => void | Promise<unknown>;
+
+/**
+ * A box the member types into and, given a `speech`, speaks into: the text, its saving, and whether any of it was spoken.
+ *
+ * - Spoken words are added to the end of what is there (`appendSpoken`); the textarea only ever shows what is committed, so typing wins.
+ * - While listening, the draft saved is the box plus the words still being recognised, at least every `SPOKEN_SAVE_MS`, marked spoken.
+ *   With the microphone off nothing about saving changes.
+ * - Every save from a box with a spoken word in it says so, and so does the hand-in. The case remembers the mark across a refresh
+ *   (issue #274), so a box opened again with a spoken draft in it is still handed in as spoken, even though this screen has forgotten.
+ * - `takeAll()` is for Hand in and Send: it stops the microphone, waits for the last words, and gives back the whole text.
+ */
+function useSpokenBox({ draftKey, initial, onDraft, speech }: { draftKey: DraftKey; initial: string; onDraft: DraftSaver; speech?: SpeechApi | null }) {
+  const [text, setText] = useState(initial);
+  const latest = useRef(text);
+  latest.current = text;
+  /** Whether any of what is in the box (or in the draft saved from it) was spoken. */
+  const spoken = useRef(false);
+  const draft = useRef(onDraft);
+  draft.current = onDraft;
+  // Draft saves go out one after another, so a last spoken word saved as the box goes away cannot be overtaken by the save before it.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const save = useCallback(
+    (t: string) => {
+      // The case forgets the mark when the draft is saved empty, and so does the box.
+      if (!t) spoken.current = false;
+      const voice = spoken.current;
+      queue.current = queue.current.then(() => draft.current(draftKey, t, voice || undefined)).catch(() => undefined);
+    },
+    [draftKey],
+  );
+
+  const dictation = useDictation({
+    speech,
+    onHeard: () => {
+      spoken.current = true;
+    },
+    onText: (words) => {
+      spoken.current = true;
+      setText((prev) => appendSpoken(prev, words));
+    },
+    onTail: (words) => {
+      spoken.current = true;
+      save(appendSpoken(latest.current, words));
+    },
+  });
+  const listening = dictation.status === 'listening';
+  // The textarea never shows the words still being heard, but the draft holds them: that is what keeps a speaker "working".
+  const draftValue = listening && dictation.interim ? appendSpoken(text, dictation.interim) : text;
+  useAutosave(draftValue, save, 1000, listening ? SPOKEN_SAVE_MS : undefined);
+
+  const type = (value: string) => {
+    dictation.clearProblem();
+    setText(value);
+  };
+
+  /** Everything the member has said and typed, once the microphone has let go of it; null if the box went away meanwhile. */
+  const takeAll = async (): Promise<{ text: string; voice: boolean } | null> => {
+    const rest = await dictation.finish();
+    if (rest === null) return null;
+    const whole = appendSpoken(latest.current, rest);
+    if (rest) {
+      spoken.current = true;
+      latest.current = whole;
+      setText(whole);
+    }
+    return { text: whole.trim(), voice: spoken.current };
+  };
+
+  /** The piece has gone in: what comes next in this box starts typed. */
+  const handedIn = () => {
+    spoken.current = false;
+  };
+
+  return { text, type, setText, dictation, takeAll, handedIn, spokenNow: () => spoken.current };
+}
+
+/** The lines under a box that has a microphone: what is being heard, the announcement, and the one line about the pack or a problem. */
+function DictationLines({ dictation }: { dictation: Dictation }) {
+  return (
+    <>
+      {dictation.interim && (
+        <p className="text-xs italic text-muted" aria-hidden>
+          {dictation.interim}
+        </p>
+      )}
+      <p role="status" className="sr-only">
+        {dictation.status === 'listening' ? 'Microphone on.' : ''}
+      </p>
+      {dictation.status === 'needs-pack' && <p className="text-xs text-muted">{DICTATION_COPY.pack}</p>}
+      {dictation.status === 'installing' && <p className="text-xs text-muted">{DICTATION_COPY.downloading}</p>}
+      {dictation.problem && <p className="text-xs font-medium text-bad-text">{dictation.problem}</p>}
+    </>
   );
 }
 
@@ -212,7 +332,7 @@ function Bubble({ mine, hint = false, children }: { mine: boolean; hint?: boolea
  *
  * Given a `speech` of its own, the box also takes spoken words: they are added to the end of whatever is in it, and the member sends
  * them exactly as they send what they type. A message with any spoken words in it is sent as one, which is what keeps the delivery
- * strand on typed writing only (issue #272).
+ * strand on typed writing only (issues #272, #275). Sending while the microphone is on sends the whole sentence (see `useSpokenBox`).
  */
 export function ChatInput({
   draftKey,
@@ -231,50 +351,37 @@ export function ChatInput({
   placeholder: string;
   busy: boolean;
   onSend: (text: string, voice?: boolean) => void;
-  onDraft: (key: DraftKey, text: string) => void | Promise<unknown>;
+  onDraft: DraftSaver;
   extra?: React.ReactNode;
   /** On-device speech recognition for this box. Without it the box is a typing box and says nothing about speech. */
   speech?: SpeechApi | null;
 }) {
-  const [text, setText] = useState(initial);
-  const latest = useRef(text);
-  latest.current = text;
-  /** Whether any of what is in the box right now was spoken. */
-  const spoken = useRef(false);
-  const draft = useRef(onDraft);
-  draft.current = onDraft;
-  // Draft saves go out one after another, so a last spoken word saved as the box goes away cannot be overtaken by the save before it.
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const save = useCallback(
-    (t: string) => {
-      queue.current = queue.current.then(() => draft.current(draftKey, t)).catch(() => undefined);
-    },
-    [draftKey],
-  );
-  useAutosave(text, save);
+  const box = useSpokenBox({ draftKey, initial, onDraft, speech });
+  const { text, dictation } = box;
+  const waiting = dictation.finishing;
 
-  const dictation = useDictation({
-    speech,
-    onText: (words) => {
-      spoken.current = true;
-      setText((prev) => appendSpoken(prev, words));
-    },
-    onTail: (words) => save(appendSpoken(latest.current, words)),
-  });
-
-  const send = () => {
-    const t = text.trim();
-    if (!t || busy) return;
-    const voice = spoken.current;
-    spoken.current = false;
-    setText('');
-    onSend(t, voice);
+  const send = async () => {
+    if (busy || waiting) return;
+    if (dictation.status !== 'listening') {
+      const t = text.trim();
+      if (!t) return;
+      const voice = box.spokenNow();
+      box.handedIn();
+      box.setText('');
+      onSend(t, voice);
+      return;
+    }
+    const all = await box.takeAll();
+    if (!all || !all.text) return;
+    box.handedIn();
+    box.setText('');
+    onSend(all.text, all.voice);
   };
   return (
     <form
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        send();
+        void send();
       }}
       className="space-y-2"
     >
@@ -287,40 +394,30 @@ export function ChatInput({
         value={text}
         placeholder={placeholder}
         maxLength={MAX_BOX_CHARS}
-        onChange={(e) => {
-          dictation.clearProblem();
-          setText(e.target.value);
-        }}
+        onChange={(e) => box.type(e.target.value)}
         onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            send();
+            void send();
           }
         }}
       />
-      {dictation.interim && (
-        <p className="text-xs italic text-muted" aria-hidden>
-          {dictation.interim}
-        </p>
-      )}
-      <p role="status" className="sr-only">
-        {dictation.status === 'listening' ? 'Microphone on.' : ''}
-      </p>
-      {dictation.status === 'needs-pack' && <p className="text-xs text-muted">{DICTATION_COPY.pack}</p>}
-      {dictation.status === 'installing' && <p className="text-xs text-muted">{DICTATION_COPY.downloading}</p>}
-      {dictation.problem && <p className="text-xs font-medium text-bad-text">{dictation.problem}</p>}
+      <DictationLines dictation={dictation} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">{extra}</div>
         <div className="flex flex-wrap items-center gap-2">
           {dictation.shown && <MicButton dictation={dictation} />}
-          <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
-            <Send className="size-4" /> Send
+          <Button type="submit" variant="primary" disabled={busy || waiting || !hasWords(box)} aria-busy={waiting || undefined}>
+            {waiting ? <LoaderCircle className="size-4 animate-spin" aria-hidden /> : <Send className="size-4" />} Send
           </Button>
         </div>
       </div>
     </form>
   );
 }
+
+/** Whether there is anything to hand in: words in the box, or words the microphone is hearing right now. */
+const hasWords = (box: { text: string; dictation: Dictation }) => Boolean(box.text.trim() || (box.dictation.status === 'listening' && box.dictation.interim.trim()));
 
 /** The microphone beside Send: what pressing it does now, said in the button and in its accessible name. */
 function MicButton({ dictation }: { dictation: Dictation }) {
@@ -332,13 +429,16 @@ function MicButton({ dictation }: { dictation: Dictation }) {
   };
   const { label, name, icon: Icon, disabled } = look[dictation.status];
   return (
-    <Button variant={dictation.status === 'listening' ? 'primary' : 'secondary'} aria-label={name} disabled={disabled} onClick={dictation.press}>
+    <Button variant={dictation.status === 'listening' ? 'primary' : 'secondary'} aria-label={name} disabled={disabled || dictation.finishing} onClick={dictation.press}>
       <Icon className="size-4" aria-hidden /> {label}
     </Button>
   );
 }
 
-/** A box for a written response of its own (framework, brainstorm, recommendation), handed in with a button. */
+/**
+ * A box for a written response of its own (framework, brainstorm, recommendation), handed in with a button. Given a `speech`, it takes
+ * spoken words as `ChatInput` does, and Hand in pressed while the microphone is on hands in the whole sentence (see `useSpokenBox`).
+ */
 export function WriteBox({
   draftKey,
   initial,
@@ -348,6 +448,7 @@ export function WriteBox({
   busy,
   onSubmit,
   onDraft,
+  speech,
 }: {
   draftKey: DraftKey;
   initial: string;
@@ -355,28 +456,51 @@ export function WriteBox({
   placeholder: string;
   submitLabel: string;
   busy: boolean;
-  onSubmit: (text: string) => void;
-  onDraft: (key: DraftKey, text: string) => void;
+  onSubmit: (text: string, voice?: boolean) => void;
+  onDraft: DraftSaver;
+  /** On-device speech recognition for this box. Without it the box is a typing box and says nothing about speech. */
+  speech?: SpeechApi | null;
 }) {
-  const [text, setText] = useState(initial);
-  useAutosave(text, (t) => onDraft(draftKey, t));
+  const box = useSpokenBox({ draftKey, initial, onDraft, speech });
+  const { text, dictation } = box;
+  const waiting = dictation.finishing;
+
+  const handIn = async () => {
+    if (busy || waiting) return;
+    if (dictation.status !== 'listening') {
+      const t = text.trim();
+      // The box goes when the hand-in is taken, and stays with its mark if it is not.
+      if (t) onSubmit(t, box.spokenNow());
+      return;
+    }
+    const all = await box.takeAll();
+    if (all?.text) onSubmit(all.text, all.voice);
+  };
   return (
     <form
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        if (text.trim() && !busy) onSubmit(text.trim());
+        void handIn();
       }}
       className="space-y-2"
     >
       <label htmlFor={`live-${draftKey}`} className="label">
         {label}
       </label>
-      <textarea id={`live-${draftKey}`} className="field min-h-48 resize-y" value={text} placeholder={placeholder} maxLength={4000} onChange={(e) => setText(e.target.value)} />
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-muted">Saved as you type. If time runs out, what is here is kept as an unfinished draft.</p>
-        <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
-          {submitLabel}
-        </Button>
+      <textarea id={`live-${draftKey}`} className="field min-h-48 resize-y" value={text} placeholder={placeholder} maxLength={MAX_BOX_CHARS} onChange={(e) => box.type(e.target.value)} />
+      <DictationLines dictation={dictation} />
+      {/* With the microphone there are two buttons, so on a narrow screen the line goes above them; without it the row is as it always was. */}
+      <div className={dictation.shown ? 'flex flex-wrap items-center justify-between gap-x-3 gap-y-2' : 'flex items-center justify-between gap-3'}>
+        <p className={dictation.shown ? 'min-w-0 flex-1 basis-60 text-xs text-muted' : 'text-xs text-muted'}>
+          Saved as you type. If time runs out, what is here is kept as an unfinished draft.
+        </p>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {dictation.shown && <MicButton dictation={dictation} />}
+          <Button type="submit" variant="primary" disabled={busy || waiting || !hasWords(box)} aria-busy={waiting || undefined}>
+            {waiting && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
+            {submitLabel}
+          </Button>
+        </div>
       </div>
     </form>
   );
