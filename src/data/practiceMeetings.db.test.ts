@@ -29,7 +29,12 @@ const BOB_ROOM = 'https://meet.google.com/bob-only-room';
 
 const HOUR = 3_600_000;
 /** Candidate times as Postgres array literals: `at(24, 48)` is tomorrow and the day after. */
-const at = (...hours: number[]) => `{${hours.map((h) => new Date(Date.now() + h * HOUR).toISOString()).join(',')}}`;
+// One reading of the clock for every time in the list: read per time, two "identical" times can land a millisecond apart and stop being
+// the same time, which is what made "the same time twice" fail now and then.
+const at = (...hours: number[]) => {
+  const now = Date.now();
+  return `{${hours.map((h) => new Date(now + h * HOUR).toISOString()).join(',')}}`;
+};
 const hoursFromNow = (h: number) => new Date(Date.now() + h * HOUR).toISOString();
 
 type Meeting = {
@@ -288,7 +293,7 @@ describe('the time rules', () => {
   it('cannot be got round by writing the rows directly, even as the database owner', async () => {
     const id = await propose(BOB, ALICE, at(24));
     await as(db, 'postgres');
-    const fourSlots = `{${[24, 48, 72, 96].map((h) => new Date(Date.now() + h * HOUR).toISOString()).join(',')}}`;
+    const fourSlots = at(24, 48, 72, 96);
     expect(await fails(`update public.practice_meeting_proposals set slots = $1::timestamptz[]`, [fourSlots])).toMatch(/practice_meeting_proposals_slots_check|violates check constraint/);
     expect(await fails(`update public.practice_meeting_proposals set slots = '{}'::timestamptz[]`)).toMatch(/violates (check|not-null) constraint/);
     expect(await fails(`update public.practice_meetings set duration_minutes = 25 where id = $1`, [id])).toMatch(/violates check constraint/);
