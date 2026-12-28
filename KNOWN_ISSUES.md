@@ -684,6 +684,19 @@ move whenever the file does, so the quoted words are the reliable part):
   A part let go *before* a brainstorm (the clock took the discussion with parts still to come in front of it) is counted in the same
   line at the recommendation, not when it was let go, so in that case the line comes after the brainstorm and after any part that was
   shown in between. Saying it the moment the discussion ends would put it in a stage whose screen does not show it.
+- **What the dry run measured, and the one number that went the wrong way.** `npm run dryrun:live` before and after, on the same 847
+  write-ups (27,951 runs): 0 failed the bar both times, 2,541 open by design both times, 0 ran out of time, 0 replies the clock asked
+  for. Two candidates moved and nine did not. **`passive`** (writes nothing) now reaches the part after a mid-case brainstorm: parts
+  reached 847 → 944 in each timed mode, in 95 cases. That is criterion 9. **`circling`** (a half-answer every 100 seconds, never landing)
+  reaches *fewer* parts: 3,998 → 3,755 in each timed mode, across 312 cases, with hints given rising from 0 or 1 a run to 7-11. That
+  is the skip's removal (criterion 3). At 100 seconds a message most of its parts were past their share by the third message, and the
+  skip moved it on there; now it gets the lead in practice, or the directional hint in an interview, first. Each stuck part costs one
+  more message, and the parts at the end of the case run out of time. So "no rung is skipped" and "the case reaches every part" pull
+  against each other for a slow member who never gets there. The owner chose the nudge, and the PM may want to look at the number.
+  Overall: parts reached 118,390 → 118,098; `timed_out` 2,098 → 2,598; hints 152,672 → 156,132. **No dry-run candidate writes the
+  issue's own shape** (real steps forward, scored `progress`, that never land the point). `plausible` writes content-free messages,
+  which `assessmentOf` turns into `unclear`. So the steering itself is measured only by the unit tests' replays. A candidate for it
+  would be a small addition to `CANDIDATES` in `scripts/liveCaseDryRun.mjs`.
 - **The debrief's entry is the engine's.** `notReachedEntry` puts "Exhibit 3 (not reached)" (an exhibit by the number the screen gave
   it, a step by its topic or its place) first in `unfinished`, and the feedback request tells the model not to list it again. A model
   that lists it anyway produces a near-duplicate line under Left unfinished; nothing de-duplicates it. The same entry appears for a case
