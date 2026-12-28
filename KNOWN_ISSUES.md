@@ -718,6 +718,38 @@ move whenever the file does, so the quoted words are the reliable part):
   that lists it anyway produces a near-duplicate line under Left unfinished; nothing de-duplicates it. The same entry appears for a case
   ended early, where the parts after the end were never reached either, and goes into the logged case's notes ("Not finished: ...").
 
+## A step that names an exhibit by number, beside exhibits titled by subject (issue #287, 2026-12-28)
+
+- **Unverified against a real model, and it needs `npx supabase functions deploy live-case` to reach anybody.** It changes only the
+  plan, which is deterministic and built when a case starts, so a session already running keeps the plan it saved (extra part
+  included). No migration, no seed reload.
+- **The rule is narrower than the issue's first criterion as written, on purpose.** The criterion says a step naming "Exhibit N" goes
+  with the Nth exhibit shown whenever no shown title carries N. Taken literally, that sent 6 steps in 5 cases to a table they are
+  not about: in each, the exhibit in that place carries **another** number of its own (the book printed two or more tables under one
+  number, or the member's list starts at Exhibit 2 because Exhibit 1 is the interviewer's). `exhibitInPlace` refuses such a place and
+  the step keeps its part. Raised on the issue for the PM.
+- **16 steps in 13 of the 872 write-ups still name an exhibit by number and are parts of their own** (63 in 39 before), each for one
+  of three reasons, which `npm run audit:live` lists under the case and counts in its summary, failing on any other: 9 name a number
+  past the exhibits the member is shown (in 4 of those cases nothing is shown at all, because every table is the interviewer's), 6 name
+  a place whose exhibit carries another number, and 1 names a lettered part ("1a") beside exhibits that carry no numbers. In those the
+  step is the only place the table behind it is worked through, or nothing in the write-up says which table it means.
+- **Reading by place assumes the write-up lists the member's exhibits in the book's order and that the book numbers every table it
+  hands over.** A book that hands over an unnumbered table between two numbered ones would shift the count by one, and nothing in the
+  data can tell. Only 1 step is read by place while an interviewer's table carries the same number: the pattern the issue found,
+  a guide titled with the number of the exhibit it guides.
+- **Letters are not read by place.** 4 steps in 2 cases name "Exhibit A", "B" or "C" beside exhibits titled by subject and stay parts
+  of their own. The issue's scope is numbers, and the audit guards numbers only, so these are neither fixed nor flagged; reading A as
+  the first would be a small follow-up.
+- **A product called a solution is hidden as the book's answer.** In one write-up the third exhibit is about a cleaning solution
+  (the product), and `HARD_INTERVIEWER_SIDE`'s `\bsolution\b` hides it as the interviewer's, so the step naming it is a part with
+  nothing on the table. It is one of the 9 "past the exhibits shown" above. The hiding rule is older than this issue (#70, #85) and
+  was left alone.
+- **Talked-through parts with no topic: 106 before, 104 after**, over the 872 write-ups (103 to 101 over the 847 live practice offers),
+  now a line in the audit summary. #286 and its follow-up need that number.
+- **The cases that lost a part are shorter, as intended.** 26 cases lost 47 parts. Each is planned 4 minutes shorter for every part it
+  lost, counted from the 25-minute ceiling where it was past it: 7 cases 4 minutes shorter, 5 cases 8, 3 cases 9, 3 cases 5, 3 cases 1,
+  and 5 cases still at the ceiling.
+
 ## The timer-driven hint is gone, and the 30-minute hard stop is not (issue #188, 2026-11-18)
 
 - **What went.** The whole timer-driven hint path, which no client could reach: `nextNudgeAt` (it returned null unconditionally), its
