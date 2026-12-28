@@ -938,7 +938,7 @@ export function settle(input: SessionState, now: number): SessionState {
     // whole planned time ends exactly on the limit: it got all of its time, and the case finished as planned. A stage held past its
     // plan (a writer's grace) or cut short by the limit is still the clock running out (issue #280: a part brought out in the flexible
     // time can now hold the discussion to its latest end, which leaves the recommendation exactly its planned time and no more).
-    const plannedToTheLimit = s.stage !== 'done' && s.stage !== 'exhibits' && end === limit && s.stageStartedAt + PLANNED_MS[s.stage] === limit;
+    const plannedToTheLimit = s.stage !== 'exhibits' && end === limit && s.stageStartedAt + PLANNED_MS[s.stage] === limit;
     const onItsOwnClock = end < limit || plannedToTheLimit;
     if (onItsOwnClock && now >= end) {
       endStage(s, end, 'timer');
