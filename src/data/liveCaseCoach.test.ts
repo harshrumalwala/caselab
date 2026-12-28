@@ -397,14 +397,18 @@ describe('the exhibit discussion', () => {
     expect(stored.beats.map((b) => b.outcome)).toEqual(['independent', 'open']);
   });
 
-  it('lets a member who is working carry on without interruption', async () => {
+  it('lets a member who is working carry on without interruption for a couple of exchanges, then steers them back to the point', async () => {
     const id = await toExhibits();
     w.script.reply = () => turn('Keep going.', { assessment: 'progress' });
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       clock.t += sec(20);
       const r = view(await call({ type: 'say', sessionId: id, text: `Thought ${i}` }));
       expect(r.messages.filter((m) => m.kind === 'hint')).toHaveLength(0);
     }
+    // Two steps that did not land what the exhibit means for the client: the third message is steered, whatever it is scored (issue #280).
+    clock.t += sec(20);
+    const r = view(await call({ type: 'say', sessionId: id, text: 'Thought 2' }));
+    expect(r.messages.filter((m) => m.kind === 'hint')).toHaveLength(1);
   });
 
   it('does nothing at all when the member has been making progress', async () => {
@@ -1063,7 +1067,7 @@ describe("the interviewer's own tables", () => {
 });
 
 describe('the member drives', () => {
-  it('gets a hint in reply to what they write when they are stuck: a process hint, then a sharper one, then the next exhibit once the exhibit has run long', async () => {
+  it('gets a hint in reply to what they write when they are stuck: a process hint, then a sharper one, then a lead, then the next exhibit', async () => {
     const id = await toExhibits();
     const start = clock.t;
     w.script.reply = () => turn('A hint.', { assessment: 'stuck' });
@@ -1079,13 +1083,12 @@ describe('the member drives', () => {
     expect(JSON.stringify(w.asked.at(-1))).toContain('stop asking open questions and lead them'); // the third message: no more open questions
     expect(r.messages.at(-1)).toMatchObject({ kind: 'hint', text: expect.stringContaining('Occupancy is 31% off-peak') });
     expect(r.exhibits).toHaveLength(1); // led, not moved on: they carry on with what they were given
-    w.script.reply = () => turn('A hint.', { assessment: 'stuck' });
     clock.t = start + sec(600); // well past what this exhibit is worth, but still inside the discussion
-    w.script.reply = () => turn('Good, that is the implication.', { assessment: 'progress' });
-    expect(view(await call({ type: 'say', sessionId: id, text: 'Off-peak is only 31 percent, so I would test costs next' })).exhibits).toHaveLength(1); // a good answer is never cut off
-    w.script.reply = () => turn('Let us move on to the next piece.', { assessment: 'stuck' });
-    const stuck = view(await call({ type: 'say', sessionId: id, text: 'I really do not know' }));
-    expect(stuck.exhibits).toHaveLength(2);
+    // The lead has been given and answered, and the answer is a step that still does not land the point: the case moves on (issue #280).
+    // Before, a step scored 'progress' held the part open here for as long as the member kept making them.
+    w.script.reply = () => turn('Let us move on to the next piece.', { assessment: 'progress' });
+    const answered = view(await call({ type: 'say', sessionId: id, text: 'Off-peak is only 31 percent, so I would test costs next' }));
+    expect(answered.exhibits).toHaveLength(2);
     expect([...w.db.values()][0].state.beats[0].outcome).toBe('coach_moved');
   });
 
@@ -2114,9 +2117,10 @@ describe('a part of the case that hands over no exhibit', () => {
   it('replaces a reply that repeats the step\'s own notes, line by line', async () => {
     const id = await toTheStep();
     for (const note of [STEP.body, STEP.calc[0], STEP.whatToNotice, STEP.commonMiss[0], STEP.checkYourself[0]]) {
-      w.script.reply = () => turn(`Here is the thing. ${note}`, { assessment: 'progress' });
-      // A step forward every time, so the member stays on this part and at the rung where nothing is being handed to them.
-      const r = view(await call({ type: 'say', sessionId: id, text: 'I would compare the two options on margin per unit' }));
+      // A request for data every time, which costs no rung and no part of the steering count (issue #280), so the member stays on this
+      // part and at the rung where nothing is being handed to them.
+      w.script.reply = () => turn(`Here is the thing. ${note}`, { assessment: 'progress', data_request: true });
+      const r = view(await call({ type: 'say', sessionId: id, text: 'What is the margin per unit on the two options?' }));
       expect(r.messages.at(-1)?.text, note).not.toContain('SECRET');
       expect(r.messages.at(-1)?.text).toContain('stay with your reasoning');
     }
@@ -2798,14 +2802,215 @@ describe('a member who is nearly there every time (issue #184)', () => {
   it('leaves a half-answer between two real steps exactly where it was', async () => {
     const id = await toExhibitsIn('interview');
     const STEP = 'Off-peak occupancy is 31 percent against 95 at peak';
+    const kinds: string[] = [];
     for (const [i, assessment] of (['progress', 'partial', 'progress', 'partial', 'progress'] as const).entries()) {
       w.script.reply = () => turn('Noted. What would you do with that?', { assessment });
       const r = await say(id, assessment === 'progress' ? STEP : HALF_ANSWERS[i % HALF_ANSWERS.length]);
-      expect(r.messages.at(-1)!.kind, assessment).not.toBe('hint');
+      kinds.push(r.messages.at(-1)!.kind);
       expect(beat(id).outcome, assessment).toBe('open');
     }
-    expect(beat(id).hints).toBe(0);
     expect(beat(id).partials).toBe(0); // the last clear step forward started the count again
+    // The two free exchanges are free (issue #280). From the third message on, nothing has landed the point, so every reply is steered:
+    // at the higher of the old rung (a half-answer is not a clear step, so it still counts on `asked`) and the steering's own, one
+    // rung a message and never a jump. None of the half-answers was taken as circling: nothing was moved on.
+    expect(kinds).toEqual(['text', 'text', 'hint', 'hint', 'hint']);
+    expect(beat(id).hints).toBe(3);
+  });
+});
+
+// Issue #280, from the owner's own case of 2026-12-28, replayed through the real handler with invented content: three exhibits with a
+// brainstorm between the second and the third, and a member who writes step after step on Exhibit 2, every one scored 'progress', none
+// landing its point. Before, no rung of help ever fired, the part ran until the discussion's time did, and Exhibit 3 was never shown.
+describe('steering a member back instead of letting the clock drop exhibits (issue #280)', () => {
+  const step = (title: string) => ({ title, body: 'Read the seasons side by side', calc: [], whatToNotice: '', commonMiss: [], checkYourself: [] });
+  const DRIFT = {
+    ...SOLUTION,
+    steps: [step('Exhibit 1: Occupancy by season'), step('Exhibit 2: Occupancy by season'), step('Brainstorm: ways to fill the off-peak rooms'), step('Exhibit 3: Occupancy by season')],
+    exhibits: [EXHIBIT(1), EXHIBIT(2), EXHIBIT(3)],
+  };
+  const STEPS = [
+    'The off-peak rooms are emptier than the peak ones',
+    'Occupancy falls by more than half between the seasons',
+    'I would compare the revenue per room in each season',
+    'The gap between the seasons is bigger than I expected',
+    'Peak is 95 percent and off-peak is 32 percent',
+    'I would check whether the rates differ by season as well',
+  ];
+  const say = async (id: string, text: string): Promise<LiveView> => view(await call({ type: 'say', sessionId: id, text }));
+  const state = (id: string) => w.db.get(id)!.state;
+  /** Which rung the last request asked the model for, read from the directive it was sent. */
+  const rungAsked = (): string => {
+    const last = w.asked.at(-1)!.messages.at(-1)!.content;
+    if (last.includes('saying you will move on to the next piece')) return 'advance';
+    if (/stop asking open questions and lead them|teach instead of asking another open question/.test(last)) return 'lead';
+    if (/more specific directional hint|ONE more specific hint about where to look/.test(last)) return 'directional_hint';
+    if (/ONE brief process-oriented hint|give ONE process hint/.test(last)) return 'process_hint';
+    return 'none';
+  };
+  /** The model: a short reply that counts as a step forward, and the move-on when it is asked for one. */
+  const drifting = () => {
+    w.script.reply = (kind, req) => {
+      if (kind !== 'exhibit') return kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('Noted.', { assessment: 'progress' });
+      const moving = req.messages.at(-1)!.content.includes('saying you will move on to the next piece');
+      return moving ? turn('Let us move on to the next piece.', { assessment: 'progress' }) : turn('Go on: what else is in there?', { assessment: 'progress' });
+    };
+  };
+
+  /** The opening done quickly in the chosen mode, and Exhibit 1 landed at once: the id of a session on Exhibit 2. */
+  async function onSecondExhibitIn(mode: 'practice' | 'interview' | 'learning'): Promise<string> {
+    w.deps.loadCase = async (lib) => (lib === LIB ? { info: INFO, solution: DRIFT } : null);
+    const id = view(await call({ type: 'start', libraryId: LIB, mode })).sessionId;
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'submit', sessionId: id, text: 'Demand, supply, cost' });
+    w.script.reply = () => turn('Good start, let us look at the data.', { direction_clear: true, assessment: 'progress' });
+    expect((await say(id, 'I would start with demand')).stage).toBe('exhibits');
+    w.script.reply = () => turn('Good. Here is the next one.', { assessment: 'progress', beat_complete: true });
+    clock.t += sec(160);
+    expect((await say(id, 'Off-peak is 31 percent, so the hotel loses money in winter')).exhibits).toHaveLength(2);
+    expect(state(id).plan.beats.map((b) => b.kind)).toEqual(['exhibit', 'exhibit', 'brainstorm', 'exhibit']);
+    w.asked.length = 0;
+    drifting();
+    return id;
+  }
+
+  /** Steps forward on Exhibit 2, 70 seconds apart, until it closes or 13 have been sent: the rung each was asked at, and what came back. */
+  async function drift(id: string): Promise<{ rungs: string[]; kinds: string[]; closedAt: number | null }> {
+    const rungs: string[] = [];
+    const kinds: string[] = [];
+    for (let k = 0; k < 13; k += 1) {
+      clock.t += sec(70);
+      const v = await say(id, STEPS[k % STEPS.length]);
+      rungs.push(rungAsked());
+      kinds.push(v.messages.filter((m) => m.from === 'coach' && m.kind !== 'exhibit' && m.kind !== 'notice').at(-1)!.kind);
+      if (state(id).beats[1].outcome !== 'open') return { rungs, kinds, closedAt: clock.t };
+    }
+    return { rungs, kinds, closedAt: null };
+  }
+
+  /** The rest of the case, quickly: the brainstorm, Exhibit 3 landed, and the recommendation. */
+  async function finishCase(id: string): Promise<LiveView> {
+    expect(state(id).stage).toBe('brainstorm_think');
+    await call({ type: 'ready', sessionId: id });
+    let v = view(await call({ type: 'submit', sessionId: id, text: 'Conferences, families, long stays' }));
+    expect(v.stage).toBe('exhibits');
+    expect(v.exhibits.map((e) => e.title)).toEqual(['Exhibit 1: Occupancy by season', 'Exhibit 2: Occupancy by season', 'Exhibit 3: Occupancy by season']);
+    w.script.reply = () => turn('Good. That is the point of this one.', { assessment: 'progress', beat_complete: true });
+    v = await say(id, 'So winter is where the client loses money and needs a second kind of guest');
+    expect(v.stage).toBe('recommend_think');
+    await call({ type: 'ready', sessionId: id });
+    return view(await call({ type: 'submit', sessionId: id, text: 'Open the hotel with a plan for winter guests' }));
+  }
+
+  it('practice: a process hint on the third message, then directional, then the lead, then the move-on, and the case reaches Exhibit 3', async () => {
+    const id = await onSecondExhibitIn('practice');
+    const { rungs, kinds, closedAt } = await drift(id);
+    expect(rungs).toEqual(['process_hint', 'process_hint', 'process_hint', 'directional_hint', 'lead', 'advance']);
+    // The first two are asked at the bottom rung and, being steps forward, given nothing; from the third every rung is given.
+    expect(kinds).toEqual(['text', 'text', 'hint', 'hint', 'hint', 'text']);
+    const second = state(id).beats[1];
+    expect(second).toMatchObject({ outcome: 'coach_moved', hints: 3 });
+    expect(closedAt! - second.revealedAt).toBeLessThanOrEqual(second.budgetMs); // within its share
+    // The bridge: the reply's own short move-on, and then the engine's line, naming nothing of what comes next.
+    const said = state(id).messages.filter((m) => m.from === 'coach').map((m) => m.text);
+    expect(said).toContain(MOVING_ON);
+    expect(said).toContain('Let us move on to brainstorming.');
+    const done = await finishCase(id);
+    expect(done.stage).toBe('done');
+    expect(done.endReason).toBe('completed');
+    expect(state(id).beats.filter((b) => state(id).plan.beats[b.index].kind === 'exhibit').map((b) => b.outcome)).toEqual(['independent', 'coach_moved', 'independent']);
+  });
+
+  it('tells the model to give the rung whatever the message shows, and only once the steering is due', async () => {
+    const id = await onSecondExhibitIn('practice');
+    clock.t += sec(70);
+    await say(id, STEPS[0]);
+    expect(JSON.stringify(w.asked.at(-1))).toContain('If (and only if) this message shows they are still stuck'); // a free exchange
+    expect(JSON.stringify(w.asked.at(-1))).not.toContain('Whatever this message says');
+    clock.t += sec(70);
+    await say(id, STEPS[1]);
+    clock.t += sec(70);
+    await say(id, STEPS[2]);
+    const steering = JSON.stringify(w.asked.at(-1));
+    expect(steering).toContain('Whatever this message says');
+    expect(steering).toContain('without saying what to conclude'); // a hint still points and never supplies
+    expect(steering).not.toContain('If (and only if) this message shows they are still stuck');
+    // What the reply may see is unchanged: the exhibit on the table, never the next one, the brainstorm's notes or the recommendation.
+    expect(steering).not.toContain('SECRET-HOW3');
+    expect(steering).not.toContain('SECRET-TAKE3');
+    expect(steering).not.toContain('SECRET-REC');
+  });
+
+  it('interview: nothing on the third message, then a process hint, a directional hint, and the move-on, and never a lead', async () => {
+    const id = await onSecondExhibitIn('interview');
+    const { rungs, kinds } = await drift(id);
+    expect(rungs).toEqual(['none', 'none', 'none', 'process_hint', 'directional_hint', 'advance']);
+    expect(kinds).toEqual(['text', 'text', 'text', 'hint', 'hint', 'text']);
+    expect(state(id).beats[1]).toMatchObject({ outcome: 'coach_moved', hints: 2 });
+    const done = await finishCase(id);
+    expect(done.endReason).toBe('completed');
+  });
+
+  it('learning: nudges after a couple of exchanges and keeps teaching, but never moves the learner on', async () => {
+    const id = await onSecondExhibitIn('learning');
+    const { rungs, kinds, closedAt } = await drift(id);
+    expect(closedAt).toBeNull();
+    expect(rungs.slice(2)).toEqual(['process_hint', 'directional_hint', ...Array.from({ length: 9 }, () => 'lead')]);
+    expect(kinds.slice(0, 2)).toEqual(['text', 'text']);
+    expect(kinds.slice(2).every((k) => k === 'hint')).toBe(true);
+    expect(state(id).beats[1].outcome).toBe('open');
+    expect(rungs).not.toContain('advance');
+    // The learner moves on themselves, and the rest of the case runs as before.
+    await call({ type: 'next', sessionId: id });
+    const done = await finishCase(id);
+    expect(done.stage).toBe('done');
+  });
+
+  it('gives no hint at all to a member who lands the point on their second message', async () => {
+    const id = await onSecondExhibitIn('practice');
+    clock.t += sec(70);
+    await say(id, STEPS[0]);
+    w.script.reply = () => turn('Good. Here is the next one.', { assessment: 'progress', beat_complete: true });
+    clock.t += sec(70);
+    await say(id, 'So the client loses money in winter and needs winter guests');
+    expect(state(id).beats[1]).toMatchObject({ outcome: 'independent', hints: 0 });
+  });
+
+  it('does not count a message that asked for data', async () => {
+    const id = await onSecondExhibitIn('practice');
+    w.script.reply = () => turn('Peak is 95 percent and off-peak is 32 percent.', { assessment: 'unclear', data_request: true });
+    for (let k = 0; k < 4; k += 1) {
+      clock.t += sec(30);
+      await say(id, 'What is the occupancy in each season?');
+    }
+    expect(state(id).beats[1]).toMatchObject({ unlanded: 0, hints: 0, outcome: 'open' });
+  });
+
+  it('holds a move-on reply to the move-on rule through the same test the engine moves on by', () => {
+    const reply = (steered: boolean) =>
+      parseTurn(JSON.stringify(turn("You're right that winter matters. Let us move on to the next piece.", { assessment: 'progress' })), [], FALLBACK, 700, 'advance', [], { mode: 'practice', kind: 'exhibit', memberText: STEPS[0], steered });
+    expect(reply(true)!.message).toBe(MOVING_ON); // steered: the engine moves on, so the reply is the move-on and nothing else
+    expect(reply(false)!.message).toContain("You're right"); // not steered and a step forward: the engine does not move on, and nor does the reply
+  });
+
+  it('names a part the case never reached in the feedback request, and the debrief records it', async () => {
+    w.deps.loadCase = async (lib) => (lib === LIB ? { info: INFO, solution: DRIFT } : null);
+    const id = await toExhibits();
+    // The member walks away on Exhibit 1: the clock takes the discussion, the brainstorm still runs, and Exhibit 2 is let go with it.
+    w.script.reply = () => turn('Go on.', { assessment: 'progress' });
+    await say(id, 'Off-peak is 31 percent');
+    at(5000);
+    const v = view(await call({ type: 'resume', sessionId: id }));
+    expect(v.stage).toBe('done');
+    const notReached = state(id).plan.beats.flatMap((b, i) => (b.kind !== 'brainstorm' && !state(id).beats.some((r) => r.index === i) ? [i] : []));
+    expect(notReached).toEqual([1]);
+    expect(state(id).messages.some((m) => m.text.includes('We are out of time for one part of the case, so we will skip it.'))).toBe(true);
+    w.script.reply = (kind) => (kind === 'delivery' ? GOOD_DELIVERY : GOOD_FEEDBACK);
+    const f = view(await call({ type: 'finish', sessionId: id })).feedback!;
+    const request = JSON.stringify(lastAsked('feedback'));
+    expect(request).toContain('Exhibit/topic 2: not reached, so the student never saw it: do not mark them down for it');
+    expect(f.unfinished[0]).toBe('Exhibit 2 (not reached)');
+    expect(f.unfinished).toContain('Brainstorm'); // and what the model listed is still there, after it
   });
 });
 

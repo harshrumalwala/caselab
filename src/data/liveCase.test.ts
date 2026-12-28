@@ -1,8 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
+  actsOnRung,
   assessmentOf,
   brainstormTopic,
+  partsNotReached,
+  skippedLine,
+  steered,
+  steeringRung,
   buildPlan,
   CIRCLING_PARTIALS,
   gettingNowhere,
@@ -541,7 +546,7 @@ describe('the brainstorm, in the book\'s own place', () => {
     expect(two.limitMs! - planned(two, 2)).toBe(one.limitMs! - planned(one, 1));
   });
 
-  it('still runs the brainstorm when the clock ends the discussion first, and lets the rest of it go', () => {
+  it('still runs the brainstorm when the clock ends the discussion first, lets go of what the clock took, and says so', () => {
     const p = buildPlan({
       exhibits: [{ title: 'Exhibit 1: the numbers' }, { title: 'Exhibit 2: the numbers' }],
       steps: [{ title: 'Exhibit 1: the numbers' }, { title: 'Pick the cheaper plant' }, { title: 'Brainstorm: ways to grow' }, { title: 'Exhibit 2: the numbers' }],
@@ -550,9 +555,16 @@ describe('the brainstorm, in the book\'s own place', () => {
     s = settle(s, at(60 * 60)); // long gone: the clock takes the discussion and then everything else
     expect(stages(s)).toContain('brainstorm_think');
     expect(s.stage).toBe('done');
-    // The plan is exhibit, step, brainstorm, exhibit: the first exhibit was reached, then the brainstorm the closing time was kept for.
+    expect(s.endReason).toBe('completed');
+    // The plan is exhibit, step, brainstorm, exhibit. The first exhibit was reached; the step the clock took with the discussion was let
+    // go; the brainstorm the closing time was kept for ran; and the exhibit after it still came out, because the case had flexible time
+    // left before the closing stages (issue #280: the discussion's own planned time being used up is not a reason on its own).
     expect(p.beats.map((b) => b.kind)).toEqual(['exhibit', 'step', 'brainstorm', 'exhibit']);
-    expect(s.beats.map((b) => b.index)).toEqual([0, 2]);
+    expect(s.beats.map((b) => b.index)).toEqual([0, 2, 3]);
+    // The part that was let go is not dropped in silence: the recommendation opens by saying one part was skipped, and nothing of it.
+    const opening = s.messages.find((m) => m.stage === 'recommend_think');
+    expect(opening).toMatchObject({ from: 'coach', kind: 'text', text: 'We are out of time for one part of the case, so we will skip it.' });
+    expect(opening!.text).not.toMatch(/plant/i);
   });
 });
 
@@ -956,11 +968,15 @@ describe('the exhibit discussion', () => {
     expect(nudgeLevel(s, b.revealedAt + sec(40))).toBe('advance'); // still stuck after being led: on to the next piece, whatever the clock says
   });
 
-  it('moves on at the third message if the exhibit has already taken longer than it is worth', () => {
+  it('still leads at the third message when the exhibit has already taken longer than it is worth, and moves on after that (issue #280)', () => {
+    // The rule that jumped from the second hint straight to the move-on once a part was behind schedule is gone: the owner asked for
+    // the nudge before the move-on, so no rung is skipped.
     let s = inExhibits(3);
     const b = openBeat(s)!;
     s = recordHint(recordHint(s, b.revealedAt + sec(5)), b.revealedAt + sec(20));
-    expect(nudgeLevel(s, b.revealedAt + openBeat(s)!.budgetMs + sec(1))).toBe('advance');
+    const late = b.revealedAt + openBeat(s)!.budgetMs + sec(1);
+    expect(nudgeLevel(s, late)).toBe('lead');
+    expect(nudgeLevel(recordHint(s, late), late + sec(10))).toBe('advance');
   });
 
   // What a part of the discussion is worth, and what it is worth it for (issue #164). The budget is only ever what `behindSchedule`
@@ -987,7 +1003,8 @@ describe('the exhibit discussion', () => {
     s = stuckTwice(s, t + sec(20));
     expect(openBeat(s)!.budgetMs).toBe(sec(300));
     expect(nudgeLevel(s, t + sec(40))).toBe('lead'); // the rung where Bucket says where to look, 40 seconds in
-    expect(nudgeLevel(s, t + sec(301))).toBe('advance'); // and the skip still fires on a part that has really overrun
+    // A part that has really overrun is led too: since issue #280 nothing skips that rung, and the move-on comes after it.
+    expect(nudgeLevel(s, t + sec(301))).toBe('lead');
   });
 
   it('keeps a brainstorm its own time: a case with one has 3:30 of flexible time to share out rather than 5:30', () => {
@@ -1395,13 +1412,15 @@ describe('the help ladder, mode by mode', () => {
     }
   });
 
-  it('skips the last rung of help once a timed exhibit has run past what it is worth, in practice and in an interview alike', () => {
+  it('never skips a rung once a timed exhibit has run past what it is worth, in practice and in an interview alike (issue #280)', () => {
     for (const mode of ['practice', 'interview'] as const) {
       const s = onExhibit(mode);
       const b = openBeat(s)!;
       const late = b.revealedAt + b.budgetMs + sec(1);
-      expect(nudgeLevel({ ...s, beats: [{ ...b, asked: 2 }] }, late), mode).toBe('advance');
+      // Before issue #280 the first of these was 'advance': the lead in practice and the directional hint in an interview were skipped.
+      expect(nudgeLevel({ ...s, beats: [{ ...b, asked: 2 }] }, late), mode).toBe(mode === 'practice' ? 'lead' : 'directional_hint');
       expect(nudgeLevel({ ...s, beats: [{ ...b, asked: 1 }] }, late), mode).toBe(mode === 'practice' ? 'directional_hint' : 'process_hint');
+      expect(nudgeLevel({ ...s, beats: [{ ...b, asked: 3 }] }, late), mode).toBe('advance');
     }
     // learning has no clock, so there is no such thing as behind schedule and nothing ever moves the learner on
     const l = onExhibit('learning');
@@ -1475,11 +1494,14 @@ describe('the help ladder, mode by mode', () => {
       }
       expect(openBeat(s)!.asked).toBe(3);
       expect(nudgeLevel(s, openBeat(s)!.revealedAt + sec(30))).toBe('advance');
-      // ...and a message that does say something still starts the count again.
+      // ...and a message that does say something still starts that count again.
       s = ok(userSays(s, 'Off-peak occupancy is 31% against 95% at peak', at(10)));
       s = recordAssessment(s, assessmentOf('progress', 'Off-peak occupancy is 31% against 95% at peak'), at(10));
       expect(openBeat(s)!.asked).toBe(0);
-      expect(nudgeLevel(s, openBeat(s)!.revealedAt + sec(30))).toBe('none');
+      // It does not start the steering count again (issue #280): four messages on the part and the point not landed, so the next one
+      // is steered at the third place of the interview's ladder, where the old count alone would have put it at the bottom.
+      expect(openBeat(s)!.unlanded).toBe(4);
+      expect(nudgeLevel(s, openBeat(s)!.revealedAt + sec(30))).toBe('directional_hint');
     });
   });
 });
@@ -1558,6 +1580,243 @@ describe('nearly there, or going round in circles (issue #184)', () => {
     expect(partialRun(old)).toBe(0);
     expect(gettingNowhere('partial', partialRun(old))).toBe(false);
     expect(openBeat(recordAssessment(old, 'partial', at(200)))!.partials).toBe(1);
+  });
+});
+
+// Issue #280, from the owner's own case of 2026-12-28: three exhibits with a brainstorm between the second and the third, 13 messages
+// on Exhibit 2 that the model scored as steps forward without any of them landing its point, no rung of help ever given, and Exhibit 3
+// never shown although the case had minutes left. The shape is replayed here with invented content.
+describe('steering a member back to the point, instead of letting the clock drop exhibits (issue #280)', () => {
+  /** Exhibit 1, Exhibit 2, a brainstorm, Exhibit 3: the session's shape, planned for 16 minutes of discussion in a 31-minute case. */
+  const shape = (): CasePlan =>
+    buildPlan({ exhibits: exhibits(3), steps: [{ title: 'Exhibit 1: Sales' }, { title: 'Exhibit 2: Sales' }, { title: 'Brainstorm: ways to grow' }, { title: 'Exhibit 3: Sales' }] });
+  /** The opening as the member took it: the discussion opens at 7:30, Exhibit 1 takes 2:45, and Exhibit 2 comes out at 10:15. */
+  const onSecondExhibit = (mode: LiveMode = 'practice'): SessionState => {
+    let s = newSession(shape(), T0, 'Prompt text', mode);
+    s = ok(ready(s, at(180)));
+    s = ok(ready(s, at(270)));
+    s = ok(submit(s, 'My framework', at(420)));
+    s = ok(userSays(s, 'I would start with demand', at(440)));
+    s = endFrameworkStage(s, at(450));
+    return nextBeat(s, at(615), 'independent');
+  };
+  const STEP_FORWARD = 'The second region is growing faster than the first';
+
+  /**
+   * One member message on the open part and what the engine does with the reply, by the contract `applyTurn` keeps: the rung is read
+   * before the message is counted, and acted on when `actsOnRung` says so (the lead also when the message was not a clear step). The
+   * real `applyTurn` is put through the same shapes in src/data/liveCaseCoach.test.ts. Returns the rung that was actually given.
+   */
+  function exchange(s0: SessionState, t: number, scored: Assessment = 'progress'): { state: SessionState; given: NudgeLevel } {
+    const now = at(t);
+    const help = nudgeLevel(s0, now);
+    const steer = steered(s0, now);
+    const run = partialRun(s0);
+    const s = recordAssessment(ok(userSays(s0, STEP_FORWARD, now)), scored, now);
+    const acts = actsOnRung(scored, run, steer);
+    if (help === 'advance') return acts ? { state: nextBeat(s, now, 'coach_moved'), given: 'advance' } : { state: s, given: 'none' };
+    const gives = help === 'lead' ? steer || scored !== 'progress' : help !== 'none' && acts;
+    return gives ? { state: recordHint(s, now), given: help } : { state: s, given: 'none' };
+  }
+
+  /** Messages every 70 seconds on Exhibit 2, all of them steps forward that never land the point, until the part closes or 13 are sent. */
+  function driftOnSecondExhibit(mode: LiveMode): { state: SessionState; given: NudgeLevel[]; closedAt: number | null } {
+    let s = onSecondExhibit(mode);
+    const given: NudgeLevel[] = [];
+    for (let k = 1; k <= 13; k += 1) {
+      const r = exchange(s, 615 + 70 * k);
+      s = r.state;
+      given.push(r.given);
+      if (s.beats[1].outcome !== 'open') return { state: s, given, closedAt: at(615 + 70 * k) };
+    }
+    return { state: s, given, closedAt: null };
+  }
+
+  it('is the session the issue describes: Exhibit 2 is worth 8:22 of a 31-minute case', () => {
+    const s = onSecondExhibit();
+    expect(shape().beats.map((b) => b.kind)).toEqual(['exhibit', 'exhibit', 'brainstorm', 'exhibit']);
+    expect(hardEnd(s)).toBe(T0 + 31 * 60_000);
+    expect(openBeat(s)!.budgetMs).toBe(502_500);
+  });
+
+  it('practice: steers from the third message, leads, then moves on, and the case still reaches Exhibit 3 and ends completed', () => {
+    const { state, given, closedAt } = driftOnSecondExhibit('practice');
+    // Two free exchanges, then a process hint, a directional hint, the lead, and the move-on: every one on a message scored 'progress'.
+    expect(given).toEqual(['none', 'none', 'process_hint', 'directional_hint', 'lead', 'advance']);
+    let s = state;
+    expect(s.beats[1]).toMatchObject({ outcome: 'coach_moved', hints: 3 });
+    // Inside its share: it closed at 17:15, where its share ran to 18:37.
+    expect(closedAt! - s.beats[1].revealedAt).toBeLessThanOrEqual(s.beats[1].budgetMs);
+    expect(s.stage).toBe('brainstorm_think');
+    s = ok(ready(s, at(1050)));
+    s = ok(submit(s, 'Price, new regions, a second shift', at(1140)));
+    // Back to the discussion for the part after the brainstorm.
+    expect(s.stage).toBe('exhibits');
+    expect(s.beats.at(-1)).toMatchObject({ index: 3, outcome: 'open' });
+    expect(s.messages.at(-1)).toMatchObject({ kind: 'exhibit', beat: s.beats.length - 1 });
+    s = nextBeat(s, at(1300), 'independent');
+    expect(s.stage).toBe('recommend_think');
+    expect(s.messages.some((m) => /skip/.test(m.text))).toBe(false); // nothing was skipped, so nothing says so
+    // The closing time is intact: the recommendation has its own 30 seconds and 90 seconds, well inside the case.
+    expect(deadlines(s, 'recommend_think', s.stageStartedAt).soft).toBe(at(1330));
+    s = ok(ready(s, at(1330)));
+    s = ok(submit(s, 'Grow in the second region first', at(1400)));
+    expect(s.stage).toBe('done');
+    expect(s.endReason).toBe('completed');
+    expect(partsNotReached(s)).toEqual([]);
+  });
+
+  it('interview: the same count at the same ladder positions, so the third message still gets nothing, and there is no lead', () => {
+    const { state, given } = driftOnSecondExhibit('interview');
+    expect(given).toEqual(['none', 'none', 'none', 'process_hint', 'directional_hint', 'advance']);
+    expect(state.beats[1]).toMatchObject({ outcome: 'coach_moved', hints: 2 });
+    expect(state.stage).toBe('brainstorm_think');
+  });
+
+  it('learning: nudges after a couple of exchanges and keeps teaching, but never moves the learner on and has no clock', () => {
+    const { state, given, closedAt } = driftOnSecondExhibit('learning');
+    expect(given).toEqual(['none', 'none', 'process_hint', 'directional_hint', ...Array.from({ length: 9 }, () => 'lead')]);
+    expect(closedAt).toBeNull();
+    expect(state.beats[1].outcome).toBe('open');
+    expect(settle(state, at(10_000))).toBe(state); // no clock: nothing runs out
+  });
+
+  it('gives no hint at all to a member who lands the point on their second message', () => {
+    let s = onSecondExhibit();
+    const first = exchange(s, 700);
+    expect(first.given).toBe('none');
+    s = first.state;
+    expect(nudgeLevel(s, at(760))).toBe('process_hint'); // the rung the message would be answered at if it showed them stuck...
+    expect(steered(s, at(760))).toBe(false); // ...but it is still a free exchange, so a step forward is left alone
+    s = nextBeat(ok(userSays(s, 'So the second region is where the client should grow', at(760))), at(760), 'independent');
+    expect(s.beats[1]).toMatchObject({ outcome: 'independent', hints: 0 });
+  });
+
+  it('keeps counting through a step forward, which still sets the old counters back exactly as before', () => {
+    let s = onSecondExhibit();
+    for (const t of [700, 760, 820]) s = recordAssessment(ok(userSays(s, STEP_FORWARD, at(t))), 'progress', at(t));
+    expect(openBeat(s)).toMatchObject({ unlanded: 3, asked: 0, partials: 0 });
+    expect(steeringRung(s, at(880))).toBe(1);
+  });
+
+  it('does not count a message that asked for data, inside its share or past it', () => {
+    let s = onSecondExhibit();
+    s = recordDataRequest(recordAssessment(ok(userSays(s, 'What were the volumes?', at(700))), 'unclear', at(700)));
+    expect(openBeat(s)).toMatchObject({ unlanded: 0, lateUnlanded: 0 });
+    const late = openBeat(s)!.revealedAt + openBeat(s)!.budgetMs + sec(5);
+    s = ok(userSays(s, 'And the prices?', late));
+    expect(openBeat(s)).toMatchObject({ unlanded: 1, lateUnlanded: 1 });
+    s = recordDataRequest(s);
+    expect(openBeat(s)).toMatchObject({ unlanded: 0, lateUnlanded: 0 });
+    expect(steeringRung(s, late + sec(5))).toBe(0); // past its share the steering is due anyway, from the bottom of the ladder
+  });
+
+  it('past its share: the free exchanges are used up, every message climbs one rung, and the move-on comes within four, no rung skipped', () => {
+    for (const [mode, expected] of [
+      ['practice', ['process_hint', 'directional_hint', 'lead', 'advance']],
+      ['interview', ['none', 'process_hint', 'directional_hint', 'advance']],
+    ] as const) {
+      let s = onSecondExhibit(mode);
+      const b = openBeat(s)!;
+      const given: NudgeLevel[] = [];
+      for (let k = 1; k <= 4 && s.beats[1].outcome === 'open'; k += 1) {
+        const r = exchange(s, (b.revealedAt + b.budgetMs - T0) / 1000 + 10 * k);
+        s = r.state;
+        given.push(r.given);
+      }
+      expect(given, mode).toEqual(expected);
+      expect(s.beats[1].outcome, mode).toBe('coach_moved');
+    }
+  });
+
+  it('past its share after one message inside it: the steering starts at the bottom and climbs one rung a message', () => {
+    let s = onSecondExhibit('practice');
+    const b = openBeat(s)!;
+    const given: NudgeLevel[] = [];
+    const first = exchange(s, 700); // inside its share: a free exchange
+    s = first.state;
+    given.push(first.given);
+    for (let k = 1; k <= 4 && s.beats[1].outcome === 'open'; k += 1) {
+      const r = exchange(s, (b.revealedAt + b.budgetMs - T0) / 1000 + 10 * k);
+      s = r.state;
+      given.push(r.given);
+    }
+    expect(given).toEqual(['none', 'process_hint', 'directional_hint', 'lead', 'advance']);
+  });
+
+  it('a stuck member is never helped later than before: the rung is the higher of the two', () => {
+    let s = onSecondExhibit('practice');
+    const r = exchange(s, 700, 'stuck');
+    expect(r.given).toBe('process_hint'); // the first stuck message in practice, exactly as before
+    s = exchange(r.state, 760, 'stuck').state;
+    expect(nudgeLevel(s, at(820))).toBe('lead');
+  });
+
+  it('has no time rule in learning, which has no clock: past its share is no different', () => {
+    let s = onSecondExhibit('learning');
+    const b = openBeat(s)!;
+    const late = (b.revealedAt + b.budgetMs - T0) / 1000;
+    s = exchange(s, late + 10).state;
+    expect(openBeat(s)!.lateUnlanded).toBe(0);
+    expect(steered(s, at(late + 20))).toBe(false); // one message in: still a free exchange, however long it has taken
+  });
+
+  it('is still never the clock speaking: steering only answers a message the member sends', () => {
+    let s = onSecondExhibit('practice');
+    for (const t of [700, 760, 820, 880]) s = recordAssessment(ok(userSays(s, STEP_FORWARD, at(t))), 'progress', at(t));
+    expect(steered(s, at(900))).toBe(true);
+    for (const t of [900, 2000]) expect(nudgeLevel(s, at(t), 'timer')).toBe('none');
+  });
+
+  it('starts the count from nothing in a case saved before it was kept', () => {
+    const s = onSecondExhibit('practice');
+    const old: SessionState = { ...s, beats: s.beats.map((b) => ({ ...b, unlanded: undefined, lateUnlanded: undefined })) };
+    expect(steeringRung(old, at(700))).toBe(-1);
+    expect(openBeat(ok(userSays(old, STEP_FORWARD, at(700))))!.unlanded).toBe(1);
+  });
+
+  // The other half of the issue: the part after a mid-case brainstorm was dropped once the discussion's planned time was used up.
+  /** Exhibit 2 kept open by steps forward until its last one at `lastStep`, then ended by the clock: the brainstorm comes next. */
+  const discussionRunsOut = (lastStep: number): SessionState => {
+    let s = recordAssessment(onSecondExhibit(), 'progress', at(lastStep));
+    s = settle(s, at(Math.min(lastStep + 60, 1620))); // a minute after the last step, and never past 27:00, its latest end
+    expect(s.stage).toBe('brainstorm_think');
+    return s;
+  };
+
+  it('still shows the part after the brainstorm when the planned time is used up but the case has time left: 2:17, as in the session', () => {
+    let s = discussionRunsOut(1450); // the discussion ends at 25:10, past its planned 23:30
+    s = ok(ready(s, at(1520)));
+    s = ok(submit(s, 'Price, new regions, a second shift', at(1603))); // handed in at 26:43
+    expect(s.stage).toBe('exhibits');
+    expect(s.beats.at(-1)).toMatchObject({ index: 3, outcome: 'open' });
+    // What it has is what the case had left before the closing stages, which were not touched.
+    expect(deadlines(s, 'exhibits', s.stageStartedAt).hard - at(1603)).toBe(sec(137));
+    expect(hardEnd(s)).toBe(T0 + 31 * 60_000);
+    s = nextBeat(s, at(1650), 'independent');
+    expect(s.stage).toBe('recommend_think');
+    s = settle(s, at(1860));
+    expect(s.stage).toBe('done');
+    expect(s.endReason).toBe('completed');
+  });
+
+  it('skips a part only when the clock truly leaves no room, and says so plainly before the recommendation', () => {
+    let s = discussionRunsOut(1600); // the discussion runs to its latest end, 27:00
+    s = ok(ready(s, at(1650)));
+    s = ok(submit(s, 'Price, new regions, a second shift', at(1735))); // 5 seconds before the closing stages
+    expect(s.stage).toBe('recommend_think');
+    expect(partsNotReached(s)).toEqual([3]);
+    // The first thing in the recommendation, which is what its screen reads out: the thanks, then the skip, and nothing of the part.
+    const opening = s.messages.find((m) => m.stage === 'recommend_think')!;
+    expect(opening).toMatchObject({ from: 'coach', kind: 'text', text: 'Thanks, I have your ideas. We are out of time for one part of the case, so we will skip it.' });
+    s = settle(s, at(1860));
+    expect(s.endReason).toBe('completed');
+  });
+
+  it('says how many parts are skipped, in words, and nothing about them', () => {
+    expect(skippedLine(1)).toBe('We are out of time for one part of the case, so we will skip it.');
+    expect(skippedLine(2)).toBe('We are out of time for two parts of the case, so we will skip them.');
+    expect(skippedLine(12)).toBe('We are out of time for 12 parts of the case, so we will skip them.');
   });
 });
 

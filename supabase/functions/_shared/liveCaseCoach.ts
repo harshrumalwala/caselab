@@ -5,10 +5,12 @@
 // in (`ask`), as is the database, so all of it is tested with no network. ../live-case/index.ts only plugs in the real services.
 
 import {
+  actsOnRung,
   assessmentOf,
   buildPlan,
-  gettingNowhere,
   partialRun,
+  partsNotReached,
+  steered,
   isInterviewerSideExhibit,
   coachSays,
   lastMemberMessage,
@@ -806,6 +808,32 @@ const INTERVIEW_HELP: Record<NudgeLevel, string> = {
   directional_hint: `${HELP.directional_hint} Still say nothing about whether their reading is right: the hint points, it does not judge.`,
 };
 
+/**
+ * The same rungs when the engine is steering the member back to the part's point (issue #280): they have written a couple of times
+ * on it, or it has run past its share of time, without landing what it means for the client — however reasonable each message was.
+ * Each rung of `HELP` is conditioned on "this message shows they are still stuck", and a model reading a message it has just called a
+ * step forward takes that as "give no hint", so these say what to do whatever the message shows. What a hint may say does not change:
+ * it points, it never supplies (DECISIONS.md, the interview rubric, section 1). `none` and `lead` never depended on being stuck, so
+ * they are the ordinary ones.
+ */
+const STEER_HELP: Record<NudgeLevel, string> = {
+  ...HELP,
+  process_hint:
+    ' The student has written several times on this part without yet saying what it means for the client, even where each message was a reasonable step. Whatever this message says (answer a request for data first, as below), add ONE brief process-oriented hint that brings them back to the main line of this part: a way to approach the data, without saying what to conclude.',
+  directional_hint:
+    ' The student has written several times on this part and has had a hint, and has still not said what it means for the client. Whatever this message says (answer a request for data first, as below), add ONE more specific directional hint about where to look, without stating the conclusion or any result.',
+  advance:
+    ' The student has had the help this part allows and has still not said what it means for the client. Your whole reply is ONE short, neutral sentence saying you will move on to the next piece, and nothing else: do NOT explain, solve or summarise this one, and say nothing about what it showed, what it was about or what they should have seen.',
+};
+
+/** Steering in an interview's register: the same rungs as `INTERVIEW_HELP`, with the hint given whatever the message shows. */
+const INTERVIEW_STEER_HELP: Record<NudgeLevel, string> = {
+  ...INTERVIEW_HELP,
+  process_hint: `${STEER_HELP.process_hint} The hint is the one thing you may point at that they have not raised; even in it, say nothing about whether their reading so far is right.`,
+  directional_hint: `${STEER_HELP.directional_hint} Still say nothing about whether their reading is right: the hint points, it does not judge.`,
+  advance: STEER_HELP.advance,
+};
+
 // A learning case teaches as it goes, so its replies are a little longer and say why. Same rules for facts: only what the case holds, and the inputs of a calculation, never the student's own work done for them.
 // Learning is the one mode where a figure they are there to work out may be said at all, and then only once they have tried.
 const LEARNING_HOLD_THE_RESULT =
@@ -837,6 +865,19 @@ const LEARNING_HELP: Record<NudgeLevel, string> = {
     ' The student has written several times without getting traction, so teach instead of asking another open question. In three to five short sentences: say plainly where to look and what a strong reading of this looks like and why; if they asked to see an exhibit or data, give them the figures they need, exactly as written in the case information, the exhibit shown to them, the data you hold for them, the book\'s working tables or the topic notes below, in plain spoken sentences (every input figure, read out as an interviewer would read a table aloud). Then end with ONE specific, easy question they can answer from that.',
   advance: '',
 };
+
+/** Steering a learner back (issue #280): the nudge after a couple of exchanges is good teaching, so it comes whatever the message shows. */
+const LEARNING_STEER_HELP: Record<NudgeLevel, string> = {
+  ...LEARNING_HELP,
+  process_hint:
+    ' The student has written several times on this part without yet saying what it means for the client, even where each message was a reasonable step. Whatever this message says, give ONE process hint that brings them back to the main line of this part (a way to approach the data: what to compare, how to set up the calculation) and say why that way of approaching it works.',
+  directional_hint:
+    ' The student has written several times on this part and has had a hint, and has still not said what it means for the client. Whatever this message says, give ONE more specific hint about where to look, and say why it matters.',
+};
+
+/** Each mode's rungs, as help for a member who is stuck and as steering back to the point (issue #280). */
+const HELPS: Record<LiveMode, Record<NudgeLevel, string>> = { practice: HELP, interview: INTERVIEW_HELP, learning: LEARNING_HELP };
+const STEER_HELPS: Record<LiveMode, Record<NudgeLevel, string>> = { practice: STEER_HELP, interview: INTERVIEW_STEER_HELP, learning: LEARNING_STEER_HELP };
 
 export interface TurnRequest {
   /** Which model does it: the short replies go to a small, cheap one, the feedback to a stronger one (the function chooses). */
@@ -892,7 +933,11 @@ function history(state: SessionState): { role: 'user' | 'assistant'; content: st
 /** Which mode a session is in. A case saved before there were modes counts as practice, as it does everywhere else. */
 const modeOf = (state: SessionState): LiveMode => (isUntimed(state) ? 'learning' : state.mode === 'interview' ? 'interview' : 'practice');
 
-export function turnRequest(sol: LiveSolution, state: SessionState, kind: TurnKind, help: NudgeLevel = 'none'): TurnRequest {
+/**
+ * `steer` says the engine is steering the member back to the part's point (issue #280), so the rung is given whatever their message
+ * shows: it is what `steered` said in liveCase.ts, read once by `converse` and passed to everything that acts on the rung.
+ */
+export function turnRequest(sol: LiveSolution, state: SessionState, kind: TurnKind, help: NudgeLevel = 'none', steer = false): TurnRequest {
   const beat = openBeat(state);
   const learning = isUntimed(state);
   // The beat on the table carries the data with it; before there is one (clarifying questions, the starting direction) the data still
@@ -903,7 +948,7 @@ export function turnRequest(sol: LiveSolution, state: SessionState, kind: TurnKi
   // Which register this mode is in (issue #130): an interview judges without saying so, practice and learning coach as they go.
   const mode = modeOf(state);
   const directives = mode === 'learning' ? LEARNING_DIRECTIVES : mode === 'interview' ? INTERVIEW_DIRECTIVES : DIRECTIVES;
-  const helps = mode === 'learning' ? LEARNING_HELP : mode === 'interview' ? INTERVIEW_HELP : HELP;
+  const helps = (steer ? STEER_HELPS : HELPS)[mode];
   // A case with nothing to hand over does not promise it (issue #193). Only the turn that carries the promise is rewritten, so this
   // costs nothing on every other turn of every other case.
   const told = kind === 'direction' && exhibitsTotal(state) === 0 ? withoutDataPromise(directives[kind]) : directives[kind];
@@ -1244,9 +1289,10 @@ export function parseTurn(
   rung: NudgeLevel = 'none',
   held: readonly string[] = [],
   /** Which register the reply has to be in, what the member wrote (so a word they raised themselves is theirs, not ours), how long
-   * they have been nearly there (`partialRun`, so the move-on test below is the one `applyTurn` makes), and whether the case hands over
-   * an exhibit at all (`noExhibits`, so a stand-in reply promises nothing the case does not have). */
-  opts: { mode?: LiveMode; kind?: TurnKind; memberText?: string; partialRun?: number; noExhibits?: boolean } = {},
+   * they have been nearly there (`partialRun`) and whether the engine is steering them back (`steered`, issue #280) — both so the
+   * move-on test below is the one `applyTurn` makes — and whether the case hands over an exhibit at all (`noExhibits`, so a stand-in
+   * reply promises nothing the case does not have). */
+  opts: { mode?: LiveMode; kind?: TurnKind; memberText?: string; partialRun?: number; steered?: boolean; noExhibits?: boolean } = {},
 ): Turn | null {
   let raw: unknown;
   try {
@@ -1267,7 +1313,7 @@ export function parseTurn(
   // The same test `applyTurn` makes before it moves the case on, through the same function, so only a reply that really is the move-on
   // is held to the move-on rule: a question answered at that rung, or a beat finished at it, is an ordinary reply and keeps everything
   // it said.
-  const moving = rung === 'advance' && !beatComplete && !dataRequest && gettingNowhere(assessment, opts.partialRun ?? 0);
+  const moving = rung === 'advance' && !beatComplete && !dataRequest && actsOnRung(assessment, opts.partialRun ?? 0, opts.steered ?? false);
   const voiced = interviewerVoice(message);
   let said = moving ? movingOnOnly(voiced, privateText) : voiced;
   // A clarifying answer stops at the answer, in every mode (issue #269): what they ask next, and where they start, are theirs to
@@ -1415,12 +1461,38 @@ function studentText(state: SessionState): string {
   return [...state.messages.filter((m) => m.from === 'user').map((m) => m.text), ...state.submissions.map((x) => x.text)].join('\n');
 }
 
+/** How the feedback request describes a part the case never reached (issue #280). The debrief already lists it (`notReachedEntry`). */
+const NOT_REACHED = 'not reached, so the student never saw it: do not mark them down for it, and do not list it under "unfinished", where it is already recorded';
+
+/**
+ * What the debrief records about the parts the case never reached, in its "unfinished" list (issue #280): the engine's own entry, so it
+ * is there whatever the model writes. Exhibits carry the number the screen gives them; a part with no exhibit its topic, or its place.
+ * Null when every part was reached.
+ */
+export function notReachedEntry(state: Pick<SessionState, 'plan' | 'beats'>): string | null {
+  // A record with no plan to read (the feedback tests hand over bare records) has nothing to report.
+  if (!state.plan || !state.beats) return null;
+  const missing = partsNotReached(state);
+  if (missing.length === 0) return null;
+  const parts = state.plan.beats.flatMap((b, index) => (b.kind === 'brainstorm' ? [] : [index]));
+  const exhibits = state.plan.beats.flatMap((b, index) => (b.kind === 'exhibit' ? [index] : []));
+  const label = (index: number): string => {
+    const b = state.plan.beats[index];
+    if (b.kind === 'exhibit') return `Exhibit ${exhibits.indexOf(index) + 1}`;
+    return b.topic ? b.topic.replace(/[.?!]+$/, '') : `Part ${parts.indexOf(index) + 1}`;
+  };
+  return `${missing.map(label).join(', ')} (not reached)`;
+}
+
 export function feedbackRequest(sol: LiveSolution, state: SessionState): TurnRequest {
   const stats = timeInStages(state).map((t) => `${stageLabel(state, t.stage)}: ${t.seconds}s${t.endedBy ? ` (ended by ${t.endedBy})` : ''}`).join('; ');
-  // A brainstorm is one of the parts of a case, but how it ended says nothing: what the student wrote is in the record below.
-  const beats = state.beats
-    .filter((b) => state.plan.beats[b.index]?.kind !== 'brainstorm')
-    .map((b, i) => `Exhibit/topic ${i + 1}: ${b.outcome === 'member_moved' ? 'the student chose to move on' : b.outcome}${b.hints ? `, ${b.hints} hint(s)` : ''}`)
+  // A brainstorm is one of the parts of a case, but how it ended says nothing: what the student wrote is in the record below. Every
+  // other part of the plan is listed, the ones the case never reached as well (issue #280), so a part the student never saw is not
+  // read as one they skipped or got wrong.
+  const records = new Map(state.beats.map((b) => [b.index, b]));
+  const beats = state.plan.beats
+    .flatMap((p, index) => (p.kind === 'brainstorm' ? [] : [records.get(index)]))
+    .map((b, i) => `Exhibit/topic ${i + 1}: ${b ? `${b.outcome === 'member_moved' ? 'the student chose to move on' : b.outcome}${b.hints ? `, ${b.hints} hint(s)` : ''}` : NOT_REACHED}`)
     .join('; ');
   const reference = `Reference solution (a yardstick only):
 Hypothesis: ${sol.hypothesis || '(none)'}
@@ -1505,7 +1577,8 @@ export function parseFeedback(text: string, state: SessionState): Feedback | nul
     nextFocus: str(o.next_focus, 700),
     improvementArea: GROUP_KEYS.find((g) => g === o.improvement_area) ?? null,
     debrief: (Array.isArray(o.debrief) ? o.debrief : []).slice(0, 8).map((d) => ({ stage: str(obj(d).stage, 80), observed: str(obj(d).observed, 700), toImprove: str(obj(d).to_improve, 700) })).filter((d) => d.stage && d.observed),
-    unfinished: strs(o.unfinished, 200, 8),
+    // The parts the case never reached are the engine's to record, so the debrief lists them whatever the model wrote (issue #280).
+    unfinished: [notReachedEntry(state), ...strs(o.unfinished, 200, 8)].filter((x): x is string => Boolean(x)).slice(0, 8),
   };
   if (!feedback.overall.feedback && !feedback.wentWell && !feedback.struggled) return null;
   // Not enough written to rate anything: no overall rating either. A learning case is never rated, whatever the model sent.
@@ -1670,8 +1743,11 @@ async function settleStored(deps: LiveDeps, stored: StoredSession, persist = tru
 type Mutate = (change: (stored: StoredSession, now: number) => StoredSession | string) => Promise<StoredSession | string>;
 type Refuse = (message: string, view?: LiveView) => LiveResponse;
 
-/** What a coach reply from the model does to the session, if the session is still where the request left it. */
-function applyTurn(st: StoredSession, turn: Turn, kind: TurnKind, now: number, help: NudgeLevel = 'none'): SessionState {
+/**
+ * What a coach reply from the model does to the session, if the session is still where the request left it. `steer` is whether the
+ * engine was steering the member back to the part's point when the rung was chosen (issue #280).
+ */
+function applyTurn(st: StoredSession, turn: Turn, kind: TurnKind, now: number, help: NudgeLevel = 'none', steer = false): SessionState {
   let s = st.state;
   if (kind === 'clarify') return coachSays(s, turn.message, now);
   if (kind === 'direction') {
@@ -1689,13 +1765,15 @@ function applyTurn(st: StoredSession, turn: Turn, kind: TurnKind, now: number, h
   if (turn.beatComplete) return nextBeat(coachSays(s, turn.message, now), now, 'independent');
   // They asked for something rather than being stuck on it: the question is answered and the message is taken back off the help ladder.
   if (turn.dataRequest) return coachSays(recordDataRequest(s), turn.message, now);
-  // Stuck, or nearly there for the third message running, which is circling (issue #184).
-  const stuck = gettingNowhere(assessment, run);
-  // Help only for a member who is in fact getting nowhere: a good answer that arrives as help falls due is never cut off.
-  if (stuck && (help === 'process_hint' || help === 'directional_hint')) return recordHint(coachSays(s, turn.message, now, 'hint'), now);
-  // The third message without getting anywhere: Bucket leads, whatever the clock says, unless the member has just made a clear step forward.
-  if (help === 'lead' && assessment !== 'progress') return recordHint(coachSays(s, turn.message, now, 'hint'), now);
-  if (stuck && help === 'advance') return nextBeat(coachSays(s, turn.message, now), now, 'coach_moved');
+  // Stuck, nearly there for the third message running, which is circling (issue #184), or a couple of messages on the part without
+  // landing its point, which is drifting off it (issue #280). `parseTurn` asks the same function before it treats a reply as the move-on.
+  const acts = actsOnRung(assessment, run, steer);
+  // Help for a member who is getting nowhere or drifting: a good answer that lands the point as help falls due is never cut off (above).
+  if (acts && (help === 'process_hint' || help === 'directional_hint')) return recordHint(coachSays(s, turn.message, now, 'hint'), now);
+  // The third message without getting anywhere: Bucket leads, whatever the clock says, unless the member has just made a clear step
+  // forward that the steering has not already overruled.
+  if (help === 'lead' && (steer || assessment !== 'progress')) return recordHint(coachSays(s, turn.message, now, 'hint'), now);
+  if (acts && help === 'advance') return nextBeat(coachSays(s, turn.message, now), now, 'coach_moved');
   return coachSays(s, turn.message, now);
 }
 
@@ -1712,8 +1790,12 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
   if (!kind) return refuse('There is nothing to answer right now.', toView(stored0, sol, c.info, deps.now()));
   if (stored0.llmCalls >= MAX_COACH_CALLS) return refuse('This case has used all of its coach replies.', toView(stored0, sol, c.info, deps.now()));
 
-  // In the exhibit discussion, what the clock says about help decides which kind of reply this is.
-  const help: NudgeLevel = kind === 'exhibit' ? nudgeLevel(s0, deps.now()) : 'none';
+  // In the exhibit discussion, the rung of help decides which kind of reply this is, and whether the engine is steering the member back
+  // to the part's point decides whether that rung is given whatever the message shows (issue #280). Both are read once, at one moment,
+  // and passed to everything that acts on them.
+  const asOf = deps.now();
+  const help: NudgeLevel = kind === 'exhibit' ? nudgeLevel(s0, asOf) : 'none';
+  const steer = kind === 'exhibit' && steered(s0, asOf);
 
   // 1. Save the member's message first, so it is never lost whatever happens next.
   let saved: StoredSession | null = null;
@@ -1734,7 +1816,7 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
   let turn: Turn | null = null;
   let used: Partial<Omit<Usage, 'calls'>> | undefined;
   try {
-    const answer = await deps.ask(turnRequest(sol, saved.state, kind, help));
+    const answer = await deps.ask(turnRequest(sol, saved.state, kind, help, steer));
     used = answer.usage;
     // A refusal is the model declining, not the call failing: the member hears it in character instead of being shown an error.
     // It never went near the model's words, so neither the interview register nor the progress test has anything to read (issue #130).
@@ -1746,6 +1828,7 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
             kind,
             memberText: lastMemberMessage(saved.state),
             partialRun: partialRun(saved.state),
+            steered: steer,
             noExhibits: exhibitsTotal(saved.state) === 0,
           });
   } catch {
@@ -1760,7 +1843,7 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
     const now = deps.now();
     const st = await settleStored(deps, cur, false);
     if (fingerprint(st.state) !== before || st.state.pausedAt != null) return { status: 'ok', view: toView(st, sol, c.info, now) }; // a late reply, or one that came in while paused, is dropped
-    const next: StoredSession = { ...st, state: addUsage(applyTurn(st, turn, kind, now, help), used), version: cur.version + 1 };
+    const next: StoredSession = { ...st, state: addUsage(applyTurn(st, turn, kind, now, help, steer), used), version: cur.version + 1 };
     next.status = next.state.stage === 'done' ? 'done' : 'active';
     if (await deps.saveSession(next, cur.version)) return { status: 'ok', view: toView(next, sol, c.info, now) };
   }
