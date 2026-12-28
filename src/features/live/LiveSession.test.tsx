@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { LiveView, Message } from '../../data/liveCase';
@@ -65,6 +65,161 @@ describe('the thanks for work handed in, on a thinking stage', () => {
     render(<LiveSessionScreen s={session()} view={view} />);
     expect(screen.queryByText(/Thanks, I have your/)).not.toBeInTheDocument();
     expect(screen.getByText('Think about your recommendation')).toBeInTheDocument();
+  });
+});
+
+/**
+ * Issue #281: once the prompt stage is over, the case prompt and the clarifying questions with Bucket's answers can be opened again on
+ * every later stage. It is built from the prompt stage's messages alone, opening it asks nothing of the case, and it stays open from one
+ * stage to the next. The case below is invented.
+ */
+describe('looking back at the case and the clarifying questions (issue #281)', () => {
+  const PROMPT = 'A ferry company on a cold lake wants to know whether to add a night crossing.';
+  const Q1 = 'How many crossings run today?';
+  const A1 = 'Six a day, all in daylight.';
+  const Q2 = 'Is there a budget for new crew?';
+  const A2 = 'Enough for one extra shift.';
+  const member = (stage: Message['stage'], text: string, id: number): Message => ({ id, at: NOW, from: 'user', stage, kind: 'text', text });
+  const promptStage: Message[] = [msg('prompt', 'notice', PROMPT, 1), member('prompt', Q1, 2), msg('prompt', 'text', A1, 3), member('prompt', Q2, 4), msg('prompt', 'text', A2, 5)];
+  // Everything after the prompt stage, a hint and notices among it, none of which belongs in the section.
+  const LATER = ['Framework time. Take a minute to think.', 'Here is the first exhibit.', 'A hint: look at who travels after dark.', 'Thanks, I have your ideas.', 'Write your recommendation now.'];
+  const later: Message[] = [
+    msg('framework_think', 'notice', LATER[0], 6),
+    msg('exhibits', 'notice', LATER[1], 7),
+    member('exhibits', 'Night trips would be mostly freight.', 8),
+    msg('exhibits', 'hint', LATER[2], 9),
+    msg('recommend_think', 'text', LATER[3], 10),
+    msg('recommend_write', 'notice', LATER[4], 11),
+  ];
+  const exhibit = { beat: 0, title: 'Crossings by hour', caption: '', columns: ['Hour', 'Cars'], rows: [['06:00', '40']], approx: false, chart: null };
+  const AFTER: [string, Partial<LiveView>][] = [
+    ['framework thinking', { stage: 'framework_think' }],
+    ['framework writing', { stage: 'framework_write', frameworkPhase: 'framework' }],
+    ['where you would start', { stage: 'framework_write', frameworkPhase: 'direction' }],
+    ['an exhibit on the table', { stage: 'exhibits', beatsShown: 1, exhibits: [exhibit] }],
+    ['a part talked through', { stage: 'exhibits', beatsShown: 2, exhibits: [exhibit] }],
+    ['brainstorm thinking', { stage: 'brainstorm_think' }],
+    ['brainstorm writing', { stage: 'brainstorm_write' }],
+    ['recommendation thinking', { stage: 'recommend_think' }],
+    ['recommendation writing', { stage: 'recommend_write' }],
+  ];
+  const section = () => screen.getByText('The case and your questions').closest('details') as HTMLDetailsElement;
+
+  /** A running case whose every action is a spy, so a test can show that none was used. */
+  const spied = () => {
+    const names = ['start', 'ready', 'submit', 'say', 'next', 'pause', 'unpause', 'end', 'retryFeedback', 'saveDraft', 'saveScratchpad', 'markLogged', 'clearError'] as const;
+    const calls = Object.fromEntries(names.map((n) => [n, vi.fn(() => Promise.resolve())])) as Record<(typeof names)[number], ReturnType<typeof vi.fn>>;
+    return { s: { now: NOW, busy: false, pending: null, error: null, ...calls } as unknown as LiveSession, calls };
+  };
+
+  it('is on every stage after the prompt, in every mode, closed, and opens to the prompt and each question with its answer in order', async () => {
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      for (const [name, over] of AFTER) {
+        render(<LiveSessionScreen s={session()} view={liveView({ ...over, mode, messages: [...promptStage, ...later] })} speech={null} />);
+        const details = section();
+        expect(details.open, `${name} in ${mode}`).toBe(false);
+        expect(within(details).getByText(PROMPT)).not.toBeVisible();
+        await userEvent.click(screen.getByText('The case and your questions'));
+        expect(details.open, `${name} in ${mode}`).toBe(true);
+        expect(within(details).getByText(PROMPT)).toBeVisible();
+        const text = details.textContent ?? '';
+        const at = [PROMPT, Q1, A1, Q2, A2].map((t) => text.indexOf(t));
+        expect(at.every((i) => i >= 0), `${name} in ${mode}`).toBe(true);
+        expect(at).toEqual([...at].sort((a, b) => a - b));
+        for (const t of [...LATER, 'Night trips would be mostly freight.', exhibit.title]) expect(within(details).queryByText(t, { exact: false })).not.toBeInTheDocument();
+        expect(within(details).queryByRole('textbox')).not.toBeInTheDocument();
+        expect(within(details).queryByRole('button')).not.toBeInTheDocument();
+        cleanup();
+      }
+    }
+  });
+
+  it('is a native disclosure, read in order, and sits under Bucket\'s line', () => {
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'framework_think', messages: [...promptStage, ...later] })} speech={null} />);
+    const details = section();
+    expect(details.tagName).toBe('DETAILS');
+    expect(details.querySelector('summary')).toHaveTextContent('The case and your questions');
+    const think = screen.getByText('Think about your structure');
+    expect(details.compareDocumentPosition(think) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    cleanup();
+    // on the exhibit discussion it is in the conversation's column, not in the exhibit's sticky panel
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'exhibits', beatsShown: 1, exhibits: [exhibit], messages: [...promptStage, ...later] })} speech={null} />);
+    expect(screen.getByRole('region', { name: 'The exhibit on the table' })).not.toContainElement(section());
+    expect(section().compareDocumentPosition(screen.getByLabelText('Conversation')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('is not drawn on the prompt stage, on the paused screen, or once the case is done', () => {
+    for (const over of [{ stage: 'prompt' }, { stage: 'recommend_write', pausedAt: NOW }, { stage: 'exhibits', beatsShown: 1, exhibits: [exhibit], pausedAt: NOW }, { stage: 'done' }] as Partial<LiveView>[]) {
+      render(<LiveSessionScreen s={session()} view={liveView({ ...over, messages: [...promptStage, ...later] })} speech={null} />);
+      expect(screen.queryByText('The case and your questions')).not.toBeInTheDocument();
+      expect(screen.queryByText('The case')).not.toBeInTheDocument();
+      cleanup();
+    }
+    // the prompt stage shows the conversation itself, the prompt once
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'prompt', messages: promptStage })} speech={null} />);
+    expect(screen.getAllByText(PROMPT)).toHaveLength(1);
+  });
+
+  it('is the prompt alone when no questions were asked, under a label that does not mention them', async () => {
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'brainstorm_write', messages: [promptStage[0], ...later] })} speech={null} />);
+    expect(screen.queryByText(/question/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText('The case'));
+    const details = screen.getByText('The case').closest('details') as HTMLDetailsElement;
+    expect(within(details).getByText(PROMPT)).toBeVisible();
+    expect(within(details).getAllByText(/./, { selector: 'p' })).toHaveLength(1);
+  });
+
+  it('shows a question whose answer never came on its own', async () => {
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'framework_think', messages: [...promptStage.slice(0, 4), ...later] })} speech={null} />);
+    await userEvent.click(screen.getByText('The case and your questions'));
+    const details = section();
+    expect(within(details).getByText(Q2)).toBeVisible();
+    expect(within(details).queryByText(A2)).not.toBeInTheDocument();
+    expect(details.textContent?.trim().endsWith(Q2)).toBe(true);
+  });
+
+  it('asks nothing of the case when it is opened or closed', async () => {
+    for (const [, over] of AFTER) {
+      const { s, calls } = spied();
+      render(<LiveSessionScreen s={s} view={liveView({ ...over, messages: [...promptStage, ...later] })} speech={null} />);
+      await userEvent.click(screen.getByText('The case and your questions'));
+      await userEvent.click(screen.getByText('The case and your questions'));
+      expect(section().open).toBe(false);
+      for (const [name, fn] of Object.entries(calls)) expect(fn, name).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  it('stays open as the case moves from stage to stage, until the member closes it', async () => {
+    const { s } = spied();
+    const at = (i: number) => liveView({ ...AFTER[i][1], messages: [...promptStage, ...later] });
+    const { rerender } = render(<LiveSessionScreen s={s} view={at(0)} speech={null} />);
+    await userEvent.click(screen.getByText('The case and your questions'));
+    for (let i = 1; i < AFTER.length; i++) {
+      rerender(<LiveSessionScreen s={s} view={at(i)} speech={null} />);
+      await act(async () => undefined); // let any toggle event land
+      expect(section().open, AFTER[i][0]).toBe(true);
+      expect(within(section()).getByText(PROMPT)).toBeVisible();
+    }
+    // closed, it stays closed on the next stage
+    rerender(<LiveSessionScreen s={s} view={at(3)} speech={null} />);
+    await act(async () => undefined);
+    await userEvent.click(screen.getByText('The case and your questions'));
+    expect(section().open).toBe(false);
+    rerender(<LiveSessionScreen s={s} view={at(5)} speech={null} />);
+    await act(async () => undefined);
+    expect(section().open).toBe(false);
+  });
+
+  it('is not repeated inside "Your work so far" on the recommendation stages', async () => {
+    for (const stage of ['recommend_think', 'recommend_write'] as const) {
+      render(<LiveSessionScreen s={session()} view={liveView({ stage, messages: [...promptStage, ...later] })} speech={null} />);
+      const work = screen.getByText('Your work so far').closest('details') as HTMLDetailsElement;
+      expect(within(work).queryByText(PROMPT)).not.toBeInTheDocument();
+      expect(within(work).queryByText(A1)).not.toBeInTheDocument();
+      expect(screen.getAllByText(PROMPT)).toHaveLength(1);
+      cleanup();
+    }
   });
 });
 
