@@ -673,11 +673,27 @@ move whenever the file does, so the quoted words are the reliable part):
   its share; the steering rung is then `max(unlanded - 2, lateUnlanded)`. It is set in `userSays` and read by `nudgeLevel`, which
   `converse` calls a moment earlier with its own `deps.now()`, so a message sent in the same millisecond the share runs out could be
   counted late without having been answered as late. The effect is one rung, once, and nobody can time a message that finely.
-- **The part after a mid-case brainstorm now comes out in the flexible time, and the flexible time has its own rules.** When the planned
-  discussion time is used up, the resumed discussion's planned end is its own start, so the stage stays open only while the member is
-  scored `progress` or `partial` within `PROGRESS_WINDOW_MS` (60 s) of their last step, up to its latest end. That is how every part
-  brought out in the flexible time has always behaved; it is not new, but it now applies to the part #280 brings back: a member who
-  takes longer than a minute over their first message on it loses it to the clock (`timed_out`), and it is then recorded as reached.
+- **A part brought out in the flexible time keeps its share before the clock can end it (the PM's review of PR #283).** As first
+  built, the part after a mid-case brainstorm came out with the discussion's planned time already used up, so its stage ended
+  `PROGRESS_WINDOW_MS` (60 s) after it came out unless a message scored `progress` or `partial` had arrived: in the owner's case
+  Exhibit 3 would have been shown and taken away before a first message, and since it had a record it was neither announced as skipped
+  nor reported as not reached. `stageEndsAt` now holds a part revealed at or after the discussion's planned end open until at least
+  `revealedAt + budgetMs`, still never past the discussion's latest end; parts revealed in the planned time are unchanged. This applies
+  to every part brought out in the flexible time, not only the one after a brainstorm (a part brought out by `nextBeat` after the
+  planned end in the first sitting gets the same floor), which is the rule as the PM wrote it.
+- **One consequence needed a change to `settle`, and it is a change to what `time_limit` means.** A member who writes nothing on that
+  part now holds the discussion to its latest end, which leaves the recommendation exactly its planned 2:00 ending exactly on the case
+  limit. `settle` sent a stage whose end equals the limit down the limit branch, so those cases ended `time_limit` although the
+  recommendation had all of its time (the dry run showed it on the `passive` candidate). Now a stage whose *whole planned time* ends
+  exactly on the limit ends on its own clock and the case ends `completed`; a stage held past its plan (the writer's grace) or cut short
+  by the limit still ends `time_limit`. The draft is captured either way. The narrow case #188's entry describes ("the slack is gone to
+  the last second") now ends `completed` rather than `time_limit` for that reason.
+- **What the floor did in the dry run** (rerun after it, same 847 write-ups): still 0 failed the bar and 0 ran out of time, and parts
+  reached are exactly as after the first build (118,098; `passive` 944 and `circling` 3,755 in each timed mode). What moved is how the
+  parts brought out late end: 290 that the coach moved on now end on the clock (`coach_moved` 30,016 → 29,726, `timed_out` 2,598 →
+  2,888; all of it in the `circling` and `passive` runs, and the reason was not traced run by run), and `passive` now runs to the end of the
+  case (2,400 s of 2,400 s where it was 2,250 s) and still ends `completed`, which is the `settle` change above. Without that change
+  those runs would have ended `time_limit`.
 - **The skip line is read out by position, like the hand-in thanks.** It is the first coach `text` message of `recommend_think`, which
   is what `handInLine` reads for a thinking stage's card (issue #195's entry explains why it has to be said there). It joins the thanks
   when there is one, so the card reads "Thanks, I have your ideas. We are out of time for one part of the case, so we will skip it."
@@ -754,7 +770,8 @@ move whenever the file does, so the quoted words are the reliable part):
   deadline keeps it open. Second, **the member has to still be writing the recommendation when its 90 seconds run out**, because the
   writing grace is what pushes that stage's deadline the last few seconds onto `hardEnd` (it is capped there), and because a member who
   hands in finishes the case `completed` instead. (If the slack is gone to the last second the writing window already ends on
-  `hardEnd` and the typing does not matter, but that is the narrower case.) `src/data/liveCase.test.ts` has had a unit test of exactly that session since before
+  `hardEnd` and the typing does not matter, but that is the narrower case. Since 2026-12-28, issue #280, that narrower case ends
+  `completed`: a stage whose whole planned time ends exactly on the limit is no longer sent down the limit branch.) `src/data/liveCase.test.ts` has had a unit test of exactly that session since before
   this issue ("enforces the 30-minute limit when the clock is the thing that runs out"): progress at 26:40 holds the discussion open,
   the recommendation starts at 28:10, and a draft saved at 29:35 carries its deadline to 30:00. So the branch is covered by the suite
   even though no dry-run candidate produces it.

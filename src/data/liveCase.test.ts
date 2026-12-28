@@ -1793,6 +1793,13 @@ describe('steering a member back to the point, instead of letting the clock drop
     // What it has is what the case had left before the closing stages, which were not touched.
     expect(deadlines(s, 'exhibits', s.stageStartedAt).hard - at(1603)).toBe(sec(137));
     expect(hardEnd(s)).toBe(T0 + 31 * 60_000);
+    // It is the member's to work, not shown and taken away: the progress window alone would end it at 27:43, a minute after it came
+    // out, but a part brought out after the planned end has its own share first (the PM's review of PR #283), and never past 29:00.
+    expect(openBeat(s)!.budgetMs).toBe(sec(137));
+    expect(stageEndsAt(s)).toBe(at(1740));
+    expect(settle(s, at(1693)).stage).toBe('exhibits');
+    expect(userSays(settle(s, at(1693)), 'Winter is where the second region loses money', at(1693)).ok).toBe(true); // 90 s in: answered
+    expect(settle(s, at(1740)).stage).toBe('recommend_think'); // and no later than the closing stages
     s = nextBeat(s, at(1650), 'independent');
     expect(s.stage).toBe('recommend_think');
     s = settle(s, at(1860));

@@ -2993,6 +2993,30 @@ describe('steering a member back instead of letting the clock drop exhibits (iss
     expect(reply(false)!.message).toContain("You're right"); // not steered and a step forward: the engine does not move on, and nor does the reply
   });
 
+  it('answers a first message on the part after the brainstorm 90 seconds after it came out, and never holds it past the closing time', async () => {
+    const id = await onSecondExhibitIn('practice'); // Exhibit 2 is out 2:40 in; the discussion's planned end is 16:00, the case's 31:00
+    w.script.reply = () => turn('Keep going.', { assessment: 'partial' });
+    at(950);
+    await say(id, 'The off-peak rooms are emptier than the peak ones'); // the last step on Exhibit 2, just before the planned end
+    at(1010);
+    expect(view(await call({ type: 'resume', sessionId: id })).stage).toBe('brainstorm_think'); // the clock took the discussion
+    await call({ type: 'ready', sessionId: id });
+    at(1090);
+    const back = view(await call({ type: 'submit', sessionId: id, text: 'Conferences, families, long stays' }));
+    expect(back.stage).toBe('exhibits');
+    expect(back.exhibits).toHaveLength(3); // Exhibit 3, in the flexible time
+    expect(back.stageEndsAt).toBe(T0 + sec(29 * 60)); // its share is the rest, and never into the 2:00 held for the recommendation
+    at(1180);
+    w.script.reply = () => turn('What does that mean for the client?', { assessment: 'progress' });
+    const answered = await call({ type: 'say', sessionId: id, text: 'Winter occupancy is the weak spot here' });
+    expect(answered.status).toBe('ok'); // answered, not refused: the part was not taken away a minute after it came out
+    expect(view(answered).stage).toBe('exhibits');
+    expect(view(answered).messages.at(-1)!.text).toBe('What does that mean for the client?');
+    at(29 * 60);
+    const end = view(await call({ type: 'resume', sessionId: id }));
+    expect(end.stage).toBe('recommend_think'); // ended at 29:00, and the recommendation has its own two minutes
+  });
+
   it('names a part the case never reached in the feedback request, and the debrief records it', async () => {
     w.deps.loadCase = async (lib) => (lib === LIB ? { info: INFO, solution: DRIFT } : null);
     const id = await toExhibits();

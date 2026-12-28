@@ -738,7 +738,12 @@ export function stageEndsAt(s: SessionState): number {
   const d = deadlines(s, s.stage, s.stageStartedAt);
   if (s.stage === 'exhibits') {
     const b = openBeat(s);
-    return b ? clamp(b.lastProgressAt + PROGRESS_WINDOW_MS, d.soft, d.hard) : d.soft;
+    if (!b) return d.soft;
+    // A part brought out at or after the discussion's planned end (the part after a mid-case brainstorm, say) has nothing of the plan
+    // left to run on, so the progress window alone would take it away a minute after it came out, before a first message (issue #280,
+    // the PM's review of PR #283). It is given its own share instead, and never past the discussion's latest end.
+    const floor = b.revealedAt >= d.soft ? Math.min(b.revealedAt + b.budgetMs, d.hard) : d.soft;
+    return clamp(b.lastProgressAt + PROGRESS_WINDOW_MS, floor, d.hard);
   }
   const key = writingKey(s);
   if (key && d.hard > d.soft && (s.drafts[key] ?? '').trim() && s.lastDraftAt > d.soft - DRAFT_ACTIVE_MS) return d.hard;
@@ -929,8 +934,13 @@ export function settle(input: SessionState, now: number): SessionState {
   while (s.stage !== 'done' && guard++ < stages) {
     const limit = hardEnd(s);
     const end = stageEndsAt(s);
-    // A stage that ended on its own clock before the 30 minutes is not a timeout, even if the member was away past it.
-    if (end < limit && now >= end) {
+    // A stage that ended on its own clock before the 30 minutes is not a timeout, even if the member was away past it. Nor is one whose
+    // whole planned time ends exactly on the limit: it got all of its time, and the case finished as planned. A stage held past its
+    // plan (a writer's grace) or cut short by the limit is still the clock running out (issue #280: a part brought out in the flexible
+    // time can now hold the discussion to its latest end, which leaves the recommendation exactly its planned time and no more).
+    const plannedToTheLimit = s.stage !== 'done' && s.stage !== 'exhibits' && end === limit && s.stageStartedAt + PLANNED_MS[s.stage] === limit;
+    const onItsOwnClock = end < limit || plannedToTheLimit;
+    if (onItsOwnClock && now >= end) {
       endStage(s, end, 'timer');
       continue;
     }
