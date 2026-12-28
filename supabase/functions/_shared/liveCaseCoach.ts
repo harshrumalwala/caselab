@@ -577,6 +577,428 @@ export function statesHeldResult(message: string, held: readonly string[]): bool
   return figuresIn(message).some((f) => set.has(figureKey(f)));
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The member's own figures, checked against the book's working (issue #285)
+// ---------------------------------------------------------------------------------------------------------------------------
+// The checks above guard one direction: a reply must not hand over a worked result. This is the other one. When the member states a
+// figure the case has its own working for, the engine says whether it matches, in fixed words of its own, and the model's own words on
+// whether a figure is right are taken out of the reply. So a reply can never call a figure right that the code did not match. A figure
+// there is nothing to compare with gets no verdict at all, and an input read off the case is never judged.
+//
+// The list of results is built here and not borrowed from `heldResults`, which is empty in learning and drops a figure as soon as anyone
+// has said it: exactly the figure being confirmed.
+
+/** A figure as it is written, with what it takes to compare it fairly: the number before its scale, and the last digit's place. */
+interface WrittenFigure extends Figure {
+  /** As written, tidied: "$6.6M", "6.6 million". */
+  raw: string;
+  /** The number before its scale word: 6.6 in "6.6M". */
+  written: number;
+  /** 1e6 for "M"; 1 for a bare number or a percentage. */
+  scale: number;
+  /** No scale word and no percent sign: compared in the units its result is written in. */
+  bare: boolean;
+  /** One unit of the last digit written, before the scale: 0.1 in "6.6M", 1 in "6,600,000". */
+  digit: number;
+  start: number;
+  end: number;
+}
+
+function writtenFigures(text: string): WrittenFigure[] {
+  const out: WrittenFigure[] = [];
+  for (const m of text.matchAll(FIGURE)) {
+    const number = m[2].replace(/,+$/, '');
+    const written = Number(number.replace(/,/g, ''));
+    if (!Number.isFinite(written) || m.index === undefined) continue;
+    const suffix = (m[3] ?? '').toLowerCase();
+    const percent = suffix === '%';
+    const scale = percent ? 1 : (SCALE[suffix] ?? 1);
+    const lead = m[0].length - m[0].trimStart().length;
+    const raw = m[0].trim().replace(/[,]+$/, '');
+    const sign = m[1] ? -1 : 1;
+    out.push({
+      value: sign * written * scale,
+      percent,
+      raw,
+      written: sign * written,
+      scale,
+      bare: !suffix,
+      digit: 10 ** -(number.split('.')[1]?.length ?? 0),
+      start: m.index + lead,
+      end: m.index + lead + raw.length,
+    });
+  }
+  return out;
+}
+
+/** A year, said as a year: "2024", never "$2,000" or "2,000 units". Years name a row ("2024 revenue") rather than being one. */
+const isYearSaid = (f: WrittenFigure): boolean => f.bare && !/[$€£,.]/.test(f.raw) && isYear(f.written);
+/** Big enough to be a result rather than a count that meets one by accident, as `heldResults` has it; a percentage always is. */
+const resultSized = (f: Figure): boolean => f.percent || Math.abs(f.value) >= MIN_RESULT;
+
+/** Words that never name a result. `STOPWORDS` (further down, with the voice checks) is read too, when `labelWords` runs. */
+const LABEL_STOPWORDS = new Set([
+  'the', 'and', 'for', 'per', 'are', 'was', 'its', 'our', 'has', 'had', 'not', 'but', 'can', 'get', 'gets', 'got', 'come', 'comes', 'came',
+  'give', 'gives', 'equal', 'equals', 'around', 'roughly', 'approx', 'approximately', 'one', 'two', 'say', 'think', 'number', 'numbers',
+  'figure', 'figures', 'calculate', 'calculated', 'work', 'worked', 'working', 'see', 'all', 'any', 'now', 'which', 'means', 'mean',
+  'thousand', 'million', 'billion', 'trillion',
+]);
+/** "Weekly" names the same thing as "week", "trucks" as "truck". */
+const stem = (w: string): string => {
+  let s = w;
+  if (s.length > 5 && s.endsWith('ly')) s = s.slice(0, -2);
+  if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+  return s;
+};
+/** The words in a stretch of text that could name a result: no figures, no small words, and a year kept as a word. */
+function labelWords(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.toLowerCase().matchAll(/\b(?:19|20)\d\d\b|[a-z]+/g)) {
+    const w = m[0];
+    if (/^\d/.test(w)) out.push(w);
+    else if (w.length >= 3 && !LABEL_STOPWORDS.has(w) && !STOPWORDS.has(w)) out.push(stem(w));
+  }
+  return out;
+}
+
+/** One result in the case's own working: a figure the book worked out, and what names it. */
+export interface WorkedResult {
+  /** The figure as the book prints it. */
+  figure: WrittenFigure;
+  /** The words that name it: the row's label and the column's heading, or what a worked line says before its "=" or colon. */
+  label: string[];
+  /** The same, as words a person reads ("Rail / Weekly cost"), for the debrief. Empty when nothing names it. */
+  labelText: string;
+  /** The line the book works it out on ("40 x $30,000 = $1.2M"), or the figure alone where the cell shows no working. */
+  working: string;
+  /** The figures it was worked out from, as far as its line shows them. */
+  operands: Figure[];
+}
+
+/** What a worked cell or line asserts: the first figure after its last "=", or the cell's own figure when it shows no arithmetic. */
+function assertedFigure(text: string): WrittenFigure | null {
+  const eq = text.lastIndexOf('=');
+  const f = eq >= 0 ? writtenFigures(text.slice(eq + 1))[0] : ARITHMETIC_CELL.test(text) ? undefined : writtenFigures(text)[0];
+  return f && resultSized(f) && !isYearSaid(f) ? f : null;
+}
+
+const WORKING_CHARS = 160;
+
+/** The part of the working that does not depend on the part on the table: the interviewer's tables, read once per write-up. */
+interface TableWorking {
+  /** The figures the member can see (`shownFigures`). */
+  known: Set<string>;
+  results: WorkedResult[];
+  /** The unmarked cells: inputs Bucket reads out. */
+  inputs: Set<string>;
+}
+const tableWorking = new WeakMap<LiveSolution, TableWorking>();
+
+function tablesOf(sol: LiveSolution): TableWorking {
+  const cached = tableWorking.get(sol);
+  if (cached) return cached;
+  const known = shownFigures(sol);
+  const results: WorkedResult[] = [];
+  const inputs = new Set<string>();
+  for (const e of [...sol.reference, ...sol.onRequest]) {
+    const flags = computedCells(e, known);
+    e.rows.forEach((r, ri) =>
+      r.forEach((text, ci) => {
+        if (!flags[ri]?.[ci]) {
+          for (const f of figuresIn(text)) inputs.add(figureKey(f));
+          return;
+        }
+        const figure = assertedFigure(text);
+        if (!figure) return;
+        const rowLabel = r.find((c, i) => i !== ci && labelWords(c.replace(FIGURE, ' ')).length > 0) ?? '';
+        const heading = e.columns[ci] ?? '';
+        const inCell = text.split(/[=:]/)[0];
+        const eq = text.lastIndexOf('=');
+        results.push({
+          figure,
+          label: [...labelWords(rowLabel), ...labelWords(heading), ...labelWords(inCell)],
+          labelText: [rowLabel, heading].map((t) => t.trim()).filter(Boolean).join(' / '),
+          working: eq >= 0 && text.length <= WORKING_CHARS ? text.trim() : figure.raw,
+          operands: eq >= 0 ? figuresIn(text.slice(0, eq)) : r.filter((_, i) => i !== ci).flatMap((c) => figuresIn(c).slice(0, 1)),
+        });
+      }),
+    );
+  }
+  const t = { known, results, inputs };
+  tableWorking.set(sol, t);
+  return t;
+}
+
+/** The step on the table's own worked lines that end in a figure. */
+function stepResults(sol: LiveSolution, beat?: Beat): WorkedResult[] {
+  const step = beat?.kind === 'step' ? sol.steps[beat.index] : undefined;
+  const out: WorkedResult[] = [];
+  for (const line of step?.calc ?? []) {
+    const sign = line.search(/[=:]/);
+    if (sign < 0) continue;
+    const eq = line.lastIndexOf('=');
+    // A line with a colon and no "=" is a result only when what follows the colon is the figure itself, not a sum still to be done.
+    if (eq < 0 && ARITHMETIC_CELL.test(line.slice(sign + 1))) continue;
+    const figure = eq >= 0 ? assertedFigure(line) : assertedFigure(line.slice(sign + 1));
+    if (!figure) continue;
+    const label = line.slice(0, sign);
+    const working = line.slice(sign + 1).trim();
+    out.push({
+      figure,
+      label: labelWords(label),
+      labelText: labelWords(label).length ? label.trim() : '',
+      working: eq >= 0 && working.length <= WORKING_CHARS ? working : figure.raw,
+      operands: eq >= 0 ? figuresIn(line.slice(sign + 1, eq)) : [],
+    });
+  }
+  return out;
+}
+
+/**
+ * Every result in the case's working while the part `beat` is on the table: each cell `computedCells` marks in the interviewer's own
+ * tables, and, when the part is a step of the analysis, each of its worked lines that ends in a figure. Built afresh from the write-up,
+ * so it is the same in every mode and whoever has already said the figure.
+ */
+export function workedResults(sol: LiveSolution, beat?: Beat): WorkedResult[] {
+  const out: WorkedResult[] = [];
+  for (const r of [...tablesOf(sol).results, ...stepResults(sol, beat)]) {
+    if (!out.some((x) => x.figure.value === r.figure.value && x.label.join(' ') === r.label.join(' '))) out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Figures that are inputs rather than results: the unmarked cells of the interviewer's tables (Bucket reads them out), and the facts
+ * and the operands of the step on the table. A member restating one is not judged, unless it is itself one of the results.
+ */
+function inputFigures(sol: LiveSolution, beat?: Beat): Set<string> {
+  const out = new Set(tablesOf(sol).inputs);
+  const add = (t: string): void => {
+    for (const f of figuresIn(t)) out.add(figureKey(f));
+  };
+  const step = beat?.kind === 'step' ? sol.steps[beat.index] : undefined;
+  if (step) {
+    add(step.body);
+    for (const line of step.calc) add(line.lastIndexOf('=') >= 0 ? line.slice(0, line.lastIndexOf('=')) : '');
+  }
+  return out;
+}
+
+/** What the member wrote, with "percent" read as "%" and the pointers ("Exhibit 2") blanked out, so neither is read as a figure. */
+const memberFigureText = (text: string): string =>
+  text.replace(/(\d)\s*(?:percent|per cent|pct)\b/gi, '$1%').replace(A_POINTER, (s) => ' '.repeat(s.length));
+
+/** An operator next to a figure, joining it to another one: the figure is a factor of their working, not a result they are stating. */
+const OPERATOR_AFTER = /^\s*(?:[a-z%]+\s+){0,2}?(?:[x×*/÷+]|times|multiplied by|divided by|plus|of)\s*[$€£]?\s*\d/i;
+const OPERATOR_BEFORE = /(?:[x×*/÷+]|times|multiplied by|divided by|plus)\s*[$€£]?\s*$/i;
+const STATED = /=\s*[$€£]?\s*$/;
+
+function isOperand(text: string, f: WrittenFigure): boolean {
+  const before = text.slice(Math.max(0, f.start - 20), f.start);
+  if (STATED.test(before)) return false;
+  return OPERATOR_BEFORE.test(before) || OPERATOR_AFTER.test(text.slice(f.end, f.end + 40));
+}
+
+/** The ways a member's figure can be read against one result: as written, and, where one side is bare, in the other's units. */
+function readings(f: WrittenFigure, r: WrittenFigure): { value: number; digit: number }[] {
+  const out: { value: number; digit: number }[] = [];
+  if (f.percent === r.percent) out.push({ value: f.value, digit: f.digit * f.scale });
+  // A bare number is compared in the units its result is written in: "6.6" against "$6.6M", "15" against "15%".
+  if (f.bare) out.push({ value: f.written * r.scale, digit: f.digit * r.scale });
+  // ...and a result printed bare under a heading that carries its units ("6.6" under "$M") is compared with the number as written.
+  if (r.bare && !f.bare) out.push({ value: f.written, digit: f.digit });
+  return out;
+}
+
+/**
+ * Equal when the difference is within 1% of the book's figure, or within half a unit of the last digit the member wrote ("6.6M" covers
+ * 6.55M to 6.65M), whichever is wider. Signs are not compared: a book prints a loss as "(5)", "-5" or a word.
+ */
+function within(value: number, digit: number, r: WrittenFigure): boolean {
+  const book = Math.abs(r.value);
+  const tolerance = Math.max(0.01 * book, digit / 2);
+  return Math.abs(Math.abs(value) - book) <= tolerance * (1 + 1e-9) + 1e-12;
+}
+const matches = (f: WrittenFigure, r: WrittenFigure): boolean => readings(f, r).some((x) => within(x.value, x.digit, r));
+
+/** How far apart a figure and a result are, at the reading that brings them closest: 1 is the same figure. */
+function ratioTo(f: WrittenFigure, r: WrittenFigure): number {
+  const book = Math.abs(r.value);
+  let best = Infinity;
+  for (const x of readings(f, r)) {
+    const v = Math.abs(x.value);
+    if (v === 0 || book === 0) continue;
+    const q = v / book;
+    if (Math.abs(Math.log(q)) < Math.abs(Math.log(best))) best = q;
+  }
+  return best;
+}
+
+/**
+ * More than this far from the result its words name, a figure is not an attempt at it — a count, a price per unit, a figure for some
+ * other step — so it gets no verdict. A slip of the zeros (10x, 100x, 1000x) is still inside it, and is said to be one.
+ */
+const MAX_APART = 1000;
+
+/**
+ * The result the words beside a figure name, when they name exactly one: the best match of its label, and nothing tied with it. When
+ * several tie, all of them, so the figure can still be confirmed against one of them (and never against a result the words did not name).
+ */
+function namedBy(words: readonly string[], results: readonly WorkedResult[]): WorkedResult | WorkedResult[] | null {
+  if (words.length === 0) return null;
+  const said = new Set(words);
+  let best = 0;
+  let found: WorkedResult[] = [];
+  for (const r of results) {
+    const score = new Set(r.label.filter((w) => said.has(w))).size;
+    if (score === 0 || score < best) continue;
+    if (score > best) {
+      best = score;
+      found = [r];
+    } else found.push(r);
+  }
+  if (found.length === 0) return null;
+  // Two results with the same label and the same figure (one table printed twice) are one result.
+  return found.every((r) => r.figure.value === found[0].figure.value) ? found[0] : found;
+}
+
+const SENTENCE_END = /[.;!?\n](?=\s|$)/g;
+
+/**
+ * The result a member's figure is paired with by the words next to it: before it first, then after it, then its sentence. A list when
+ * the words name more than one and nothing narrower names one; null when they name none.
+ */
+function pairedResult(text: string, f: WrittenFigure, all: readonly WrittenFigure[], results: readonly WorkedResult[]): WorkedResult | WorkedResult[] | null {
+  let from = 0;
+  let to = text.length;
+  for (const m of text.matchAll(SENTENCE_END)) {
+    const at = m.index ?? 0;
+    if (at < f.start) from = at + 1;
+    else if (at >= f.end) {
+      to = at;
+      break;
+    }
+  }
+  const prev = all.filter((g) => g.end <= f.start && g.start >= from).at(-1);
+  const next = all.find((g) => g.start >= f.end && g.end <= to);
+  const leading = text.slice(prev ? prev.end : from, f.start);
+  const before = leading.slice(leading.lastIndexOf(',') + 1);
+  const after = text.slice(f.end, next ? next.start : to).split(',')[0];
+  let tied: WorkedResult[] | null = null;
+  for (const words of [labelWords(before), labelWords(after), labelWords(text.slice(from, to))]) {
+    const r = namedBy(words, results);
+    if (Array.isArray(r)) tied ??= r;
+    else if (r) return r;
+  }
+  return tied;
+}
+
+/** One figure the member stated, and what the engine says about it. */
+export interface FigureVerdict {
+  /** Their figure, as they wrote it. */
+  said: string;
+  right: boolean;
+  /** The result it was checked against. */
+  result: WorkedResult;
+  /** Where to look again, for a practice case: one of their own figures or a part of their method, never the book's figure. */
+  recheck: string;
+}
+
+/** What to look at again, from their own working: an operand the book does not use, a step left out, or the zeros. */
+function recheckFor(text: string, f: WrittenFigure, all: readonly WrittenFigure[], r: WorkedResult): string {
+  const tens = Math.log10(ratioTo(f, r.figure));
+  if (Number.isFinite(tens) && Math.round(tens) !== 0 && Math.abs(tens - Math.round(tens)) < 0.005) return 'Look again at your units and zeros.';
+  // Their own working for this figure: the factors they wrote in the same sentence before it, after any result they stated before it.
+  const sentenceStart = Math.max(0, ...[...text.slice(0, f.start).matchAll(SENTENCE_END)].map((m) => (m.index ?? 0) + 1));
+  const earlier = all.filter((g) => g.start >= sentenceStart && g.end <= f.start);
+  const lastStated = earlier.map((g, i) => (STATED.test(text.slice(Math.max(0, g.start - 20), g.start)) ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+  const mine = earlier.slice(lastStated + 1).filter((g) => isOperand(text, g));
+  const theirs = r.operands;
+  if (mine.length > 0 && theirs.length >= 2) {
+    const stray = mine.find((g) => !theirs.some((t) => Math.abs(Math.abs(magnitude(t)) - Math.abs(magnitude(g))) <= 0.01 * Math.abs(magnitude(t)) + 1e-12));
+    if (stray) {
+      const around = `${text.slice(Math.max(0, stray.start - 20), stray.start)} # ${text.slice(stray.end, stray.end + 20)}`;
+      const how = /(?:[/÷]|divided by)\s*[$€£]?\s*#/i.test(around)
+        ? 'divided by'
+        : /#\s*(?:[a-z%]+\s+){0,2}?(?:[/÷]|divided by)/i.test(around)
+          ? 'divided'
+          : /(?:\+|plus)\s*[$€£]?\s*#|#\s*(?:[a-z%]+\s+){0,2}?(?:\+|plus)/i.test(around)
+            ? 'added'
+            : 'multiplied by';
+      return `Look again at the ${stray.raw} you ${how}.`;
+    }
+    if (theirs.length > mine.length) return 'Check whether a step is missing from your working.';
+  }
+  return 'Look again at the inputs you used and how you combined them.';
+}
+
+/** The most verdicts one reply carries: a member who lists a whole table gets the first of them, not a wall of lines. */
+const MAX_VERDICTS = 6;
+
+/**
+ * What the engine says about the figures in one message of the member's, with the part `beat` on the table. A figure is checked when
+ * the words next to it name exactly one result (and it is within `MAX_APART` of it), or when it matches a result outright. A figure the
+ * member can see in the case, an operand of their own arithmetic, and an input that is not itself a result are never judged.
+ */
+export function checkFigures(sol: LiveSolution, beat: Beat | undefined, message: string): FigureVerdict[] {
+  const results = workedResults(sol, beat);
+  if (results.length === 0) return [];
+  const text = memberFigureText(message);
+  const all = writtenFigures(text).filter((f) => !isYearSaid(f));
+  const { known } = tablesOf(sol);
+  const inputs = inputFigures(sol, beat);
+  const out: FigureVerdict[] = [];
+  for (const f of all) {
+    if (out.length >= MAX_VERDICTS) break;
+    // A small bare number ("6.6" for $6.6M) is only ever confirmed, by the words beside it naming a result it matches: a small number
+    // that matches nothing is far more often a count ("3 more trains") than a wrong attempt, so it is never rejected.
+    const small = !resultSized(f);
+    if ((small && !f.bare) || known.has(figureKey(f)) || isOperand(text, f)) continue;
+    if (out.some((v) => v.said === f.raw)) continue;
+    const paired = pairedResult(text, f, all, results);
+    if (small) {
+      if (paired && !Array.isArray(paired) && paired.figure.scale > 1 && matches(f, paired.figure)) out.push({ said: f.raw, right: true, result: paired, recheck: '' });
+      continue;
+    }
+    // Words that name several results narrow what it can be confirmed against to those: never a result they did not name.
+    const matching = (Array.isArray(paired) ? paired : results).find((r) => matches(f, r.figure));
+    if (!matching && inputs.has(figureKey(f))) continue;
+    const named = Array.isArray(paired) ? null : paired;
+    const ratio = named ? ratioTo(f, named.figure) : Infinity;
+    if (named && ratio <= MAX_APART && ratio >= 1 / MAX_APART) {
+      const right = matches(f, named.figure);
+      out.push({ said: f.raw, right, result: named, recheck: right ? '' : recheckFor(text, f, all, named) });
+    } else if (matching) out.push({ said: f.raw, right: true, result: matching, recheck: '' });
+  }
+  return out;
+}
+
+/** The engine's line on one figure, in the mode's words. A rejection never gives the right figure, except to a learner who has tried. */
+export function verdictLine(v: FigureVerdict, mode: LiveMode): string {
+  if (v.right) return `${v.said} is right.`;
+  if (mode === 'interview') return `Check your working on ${v.said}: it doesn't match my numbers.`;
+  if (mode === 'learning') return `Check ${v.said}: it doesn't match my numbers. I get ${v.result.working.replace(/[.\s]+$/, '')}.`;
+  return `Check ${v.said}: it doesn't match my numbers. ${v.recheck}`;
+}
+
+/** The verdicts, in front of whatever else the reply says. */
+export const withVerdictLines = (message: string, verdicts: readonly FigureVerdict[], mode: LiveMode): string =>
+  verdicts.length === 0 ? message : [...verdicts.map((v) => verdictLine(v, mode)), message].filter(Boolean).join(' ');
+
+/**
+ * Every figure the engine checked while the case ran, message by message, against the part that was on the table at the time. The
+ * session does not store them: they are the same function of the same write-up and the same messages, so they are worked out again.
+ */
+export function figuresChecked(sol: LiveSolution, state: SessionState): FigureVerdict[] {
+  const out: FigureVerdict[] = [];
+  let beat: Beat | undefined;
+  for (const m of state.messages) {
+    if (m.from === 'coach' && m.kind === 'exhibit') beat = state.plan.beats[state.beats[m.beat ?? -1]?.index ?? -1];
+    else if (m.from === 'user' && m.stage === 'exhibits') out.push(...checkFigures(sol, beat, m.text));
+  }
+  return out;
+}
+
 /** How a result is pointed out to the model inside a table. */
 const COMPUTED_MARK = '[computed]';
 
@@ -740,6 +1162,15 @@ const CLARIFY_DATA_REQUESTS = dataRequests('', HOLD_THE_RESULT_WITHOUT_A_QUESTIO
 const PROGRESS_TEST =
   ' "progress" means the message does at least one of these: it names a comparison or a driver, it states or works with a figure, it says what this part means for the client, or it says the next thing they would do. A message that does none of them — a restatement of what is in front of them, a feeling about it, or saying they do not know what to do with it — is "stuck" or "unclear" however reasonable it sounds, and a message that says plainly they are stuck is "stuck".';
 
+/**
+ * Whether a figure is right is the engine's to say (issue #285). It checks the member's figures against the book's working and puts its
+ * verdict in front of the reply, so the model is told to leave it alone: a word of its own would either repeat the engine or contradict it.
+ */
+const FIGURES_ARE_CHECKED =
+  " Whether a figure they worked out is right is not yours to say: the app checks it against the book's working and tells them itself, in a line of its own in front of your reply. So never say whether a figure or a calculation is right, wrong, close or off, and never tell them to check it.";
+const LEARNING_FIGURES_ARE_CHECKED =
+  " Whether a figure they worked out matches the book's working is not yours to say: the app checks it and tells them itself, in a line of its own in front of your reply. Do not say whether a figure is right or wrong yourself; once they have tried, you may still teach how the working goes.";
+
 /** The clarify turn's own rules, shared by every mode: the data rules are the one part of it that differs (issue #269). */
 const CLARIFY_RULES =
   'The student asked a clarifying question. Answer it using only the case information, briefly, giving every figure, name and detail exactly as written there (do not round, summarise, generalise or add anything), and only what the question asks for. If it is too vague, ask them to be specific. Do not hint at the framework. After about four questions you may say they can take their framework time when ready. Set assessment to "progress", beat_complete and direction_clear to false.';
@@ -753,7 +1184,8 @@ const DIRECTIVES: Record<TurnKind, string> = {
     'The student is working on the exhibit. Judge what they just wrote, then respond in one to three short sentences: if they are on a good track, let them continue or ask for the implication for the client, then the next step they would take. Set assessment to "progress" (clear step forward), "partial", "stuck" (going nowhere) or "unclear" (cannot tell).' +
     PROGRESS_TEST +
     ' Set beat_complete to true as soon as they have independently stated what the exhibit means for the client (a sensible next step is welcome but not needed), so a student who gets it quickly moves on without being held here. Do not give a hint unless told to below.' +
-    DATA_REQUESTS,
+    DATA_REQUESTS +
+    FIGURES_ARE_CHECKED,
 };
 
 /**
@@ -793,7 +1225,8 @@ const INTERVIEW_DIRECTIVES: Record<TurnKind, string> = {
     'The student is working on the exhibit. Judge what they just wrote — silently: your judgement sets the fields below and never appears in your reply. Then answer in one to three short sentences that tell them nothing about whether their reading is right: acknowledge what they wrote in a word or two and ask them ONE question that puts the work back to them (what they make of it, what it would mean for the client, or what they would do next). Name no driver, comparison, segment or figure they have not raised themselves. Set assessment to "progress" (clear step forward), "partial", "stuck" (going nowhere) or "unclear" (cannot tell).' +
     PROGRESS_TEST +
     ' Set beat_complete to true as soon as they have independently stated what the exhibit means for the client (a sensible next step is welcome but not needed), so a student who gets it quickly moves on without being held here. Do not give a hint unless told to below.' +
-    DATA_REQUESTS,
+    DATA_REQUESTS +
+    FIGURES_ARE_CHECKED,
 };
 
 /**
@@ -852,7 +1285,8 @@ const LEARNING_DIRECTIVES: Record<TurnKind, string> = {
     'The student is working on the exhibit. Judge what they just wrote, then respond in two to five short sentences: say what they got right and why it matters; if they missed or misread something, point gently at what to look at and why; if they have stated what the exhibit means for the client, say what a strong answer to this exhibit sounds like (in your own words, from your notes) and why that conclusion is the useful one. Set assessment to "progress" (clear step forward), "partial", "stuck" (going nowhere) or "unclear" (cannot tell).' +
     PROGRESS_TEST +
     ' Set beat_complete to true as soon as they have stated what the exhibit means for the client; your message is then the short lesson on this exhibit, and the next one comes out. Do not give a hint unless told to below.' +
-    LEARNING_DATA_REQUESTS,
+    LEARNING_DATA_REQUESTS +
+    LEARNING_FIGURES_ARE_CHECKED,
 };
 
 const LEARNING_HELP: Record<NudgeLevel, string> = {
@@ -1199,6 +1633,66 @@ export function withoutVerdicts(message: string): string {
   return kept.join(' ');
 }
 
+// --- Whether a figure is right is the engine's to say (issue #285) -----------------------------------------------------------
+// In every mode. The engine checks the member's figures against the book's working and says so in a line of its own
+// (`withVerdictLines`); the model's own word on it is removed, the way `withoutVerdicts` removes a verdict on a reading in an interview.
+// Like every check here it reads the wording, so it catches the shapes below and their obvious variants, not every paraphrase.
+
+/** The word itself, and not "right now", "the right lens" or "the right place to start". */
+const CALLED_RIGHT =
+  '\\b(?:right|correct|accurate|spot[- ]on)\\b(?!\\s+(?:now|away|here|there|side|hand|track|lens|place|direction|question|way|call|idea|instinct|thing|starting|next|area|lever))';
+/** Right or wrong, about something that was worked out: "you have the weekly costs right", "landed it correctly", "that's off". */
+const FIGURE_VERDICT = new RegExp(
+  [
+    // "That's right", "you've got rail right", "those numbers look correct", "both are accurate" — not "right now" or "the right lens".
+    `\\b(?:you|you(?:'|\\u2019)(?:ve|re)|that|that(?:'|\\u2019)s|this|those|these|it|it(?:'|\\u2019)s|they|both|all|each)\\b[^.!?]{0,40}?${CALLED_RIGHT}`,
+    // "the rail figure is correct", "your calculation looks right"
+    `\\b(?:is|are|looks?|seems?|was|were)\\s+(?:\\w+\\s+){0,2}?${CALLED_RIGHT}`,
+    '\\b(?:correctly|accurately)\\b',
+    '\\b(?:checks? out|adds? up|on the money|bang on|nailed (?:it|that|the))\\b',
+    // ...and the other way: a figure called wrong, close or off, or sent back to be checked, is a verdict too.
+    "\\b(?:wrong|incorrect(?:ly)?|mistaken|miscalculat\\w*|off by|too (?:high|low)|(?:a (?:bit|little)|slightly|somewhat) (?:high|low|off)|not quite|(?:does|do|did)(?:n(?:'|\\u2019)t| not) (?:match|add up|look right|check out|seem right))\\b",
+    '\\b(?:double|re)-?check\\b|\\brecheck\\b',
+    '^(?:exactly|precisely|correct|right|spot on|yes|yep)\\b',
+  ].join('|'),
+  'i',
+);
+/** A sentence that opens on its verdict ("Exactly, and ...") and says something else after it. */
+const AGREED_FIRST = /^(?:exactly|precisely|correct|right|spot on|yes|yep)\b\s*[,!.—–:;]?\s+(\S.*)$/i;
+/** What makes a verdict one about a figure, when the member's own message has none: a number, or a word for worked-out figures. */
+const ABOUT_A_FIGURE = /\d|\b(?:figures?|numbers?|maths?|calculations?|arithmetic|sums?|estimates?|workings?|computations?|totals?|costs?|results?)\b/i;
+
+/** A sentence that says whether a figure is right. `figures` is whether the member's message stated any. */
+export function judgesAFigure(sentence: string, figures: boolean): boolean {
+  return FIGURE_VERDICT.test(sentence) && (figures || ABOUT_A_FIGURE.test(sentence));
+}
+
+/** Whether a message of the member's states a figure at all, years and "Exhibit 2" aside. */
+const statesAFigure = (text: string): boolean => writtenFigures(memberFigureText(text)).some((f) => !isYearSaid(f));
+
+/** The reply with the model's own word on whether a figure is right taken out. A verdict with a question on the end keeps the question. */
+export function withoutFigureVerdicts(message: string, memberText = ''): string {
+  const figures = statesAFigure(memberText);
+  const kept: string[] = [];
+  for (const sentence of sentencesOf(message)) {
+    if (!judgesAFigure(sentence, figures)) {
+      kept.push(sentence);
+      continue;
+    }
+    // "Right, what does that mean for the client?": the word in front goes, and what follows it stays if it is not a verdict too.
+    const rest = AGREED_FIRST.exec(sentence)?.[1] ?? '';
+    if (rest && !judgesAFigure(rest, figures)) {
+      kept.push(capitalised(rest));
+      continue;
+    }
+    if (!sentence.trimEnd().endsWith('?')) continue;
+    const parts = sentence.split(/\s*[—–:;]\s*|,\s+(?=(?:so|and|but|now)\b)/i);
+    const tail = parts.length > 1 ? parts[parts.length - 1].trim() : '';
+    if (tail.endsWith('?') && !judgesAFigure(tail, figures)) kept.push(capitalised(tail));
+  }
+  return kept.join(' ');
+}
+
 /**
  * What "gives nothing" looks like at the rung where an interview gives nothing: an acknowledgement and the question handed back. An
  * empty reply is not an option — the member has to read something — so this is what a reply becomes when everything in it was a
@@ -1291,8 +1785,9 @@ export function parseTurn(
   /** Which register the reply has to be in, what the member wrote (so a word they raised themselves is theirs, not ours), how long
    * they have been nearly there (`partialRun`) and whether the engine is steering them back (`steered`, issue #280) — both so the
    * move-on test below is the one `applyTurn` makes — and whether the case hands over an exhibit at all (`noExhibits`, so a stand-in
-   * reply promises nothing the case does not have). */
-  opts: { mode?: LiveMode; kind?: TurnKind; memberText?: string; partialRun?: number; steered?: boolean; noExhibits?: boolean } = {},
+   * reply promises nothing the case does not have). `verdicts` is what the engine found when it checked the figures in the member's
+   * message against the book's working (`checkFigures`, issue #285): it goes in front of the reply, and a rejected one holds the score. */
+  opts: { mode?: LiveMode; kind?: TurnKind; memberText?: string; partialRun?: number; steered?: boolean; noExhibits?: boolean; verdicts?: readonly FigureVerdict[] } = {},
 ): Turn | null {
   let raw: unknown;
   try {
@@ -1306,8 +1801,13 @@ export function parseTurn(
   const claimed: Assessment = (['progress', 'partial', 'stuck', 'unclear'] as const).find((a) => a === o.assessment) ?? 'unclear';
   // The score the engine acts on is the model's, held to what the member actually wrote (issue #130). `applyTurn` runs the same test
   // again on the session's own last message, so a caller with no text to give is no worse off than it was.
-  const assessment = opts.memberText === undefined ? claimed : assessmentOf(claimed, opts.memberText);
-  const beatComplete = o.beat_complete === true;
+  const held0 = opts.memberText === undefined ? claimed : assessmentOf(claimed, opts.memberText);
+  // A message with a figure the engine has just told them is wrong is not a step forward and does not land the point (issue #285):
+  // it is scored at most 'partial', so it resets nothing a step forward resets, and the part stays open.
+  const verdicts = opts.verdicts ?? [];
+  const rejected = verdicts.some((v) => !v.right);
+  const assessment: Assessment = rejected && held0 === 'progress' ? 'partial' : held0;
+  const beatComplete = o.beat_complete === true && !rejected;
   const dataRequest = o.data_request === true;
   const directionClear = o.direction_clear === true;
   // The same test `applyTurn` makes before it moves the case on, through the same function, so only a reply that really is the move-on
@@ -1319,6 +1819,9 @@ export function parseTurn(
   // A clarifying answer stops at the answer, in every mode (issue #269): what they ask next, and where they start, are theirs to
   // choose. Only the question the reply hands them goes; nothing it says is touched, and a verdict inside it is still left alone.
   if (opts.kind === 'clarify') said = withoutADirectingQuestion(said);
+  // Whether a figure is right is the engine's to say, in every mode (issue #285): the model's own word on it goes, and the engine's
+  // verdict is put in front of the reply below.
+  if (opts.kind === 'exhibit' || opts.kind === 'direction') said = withoutFigureVerdicts(said, opts.memberText ?? '');
   // An interview says nothing about whether they are right, on the turns where they are working something out. A clarifying question
   // and a request for data are answered the same way in every mode, so neither is touched here.
   if (opts.mode === 'interview' && (opts.kind === 'exhibit' || opts.kind === 'direction')) {
@@ -1335,9 +1838,11 @@ export function parseTurn(
   // A reply thrown away whole is replaced by the line for the moment: at the rung that moves the case on that is the move-on, not
   // the line asking them to stay with the part they are losing (issue #165).
   const standIn = moving ? MOVING_ON : fallback;
+  // A reply that states a figure the book worked out goes the way a reply that quotes a private note goes: it is replaced whole.
+  const reply = !said || leaks(said, privateText) || statesHeldResult(said, held) ? standIn : said;
   return {
-    // A reply that states a figure the book worked out goes the way a reply that quotes a private note goes: it is replaced whole.
-    message: !said || leaks(said, privateText) || statesHeldResult(said, held) ? standIn : said,
+    // The engine's verdicts are its own words, about the member's own figures, so no check above has anything in them to catch.
+    message: withVerdictLines(reply, verdicts, opts.mode ?? 'practice'),
     assessment,
     beatComplete,
     directionClear,
@@ -1484,6 +1989,21 @@ export function notReachedEntry(state: Pick<SessionState, 'plan' | 'beats'>): st
   return `${missing.map(label).join(', ')} (not reached)`;
 }
 
+/**
+ * The figures the engine checked while the case ran and what it told the student about each (issue #285), for the feedback request: the
+ * debrief must not call wrong a figure they were told was right, or the other way round. Empty when nothing was checked.
+ */
+function figuresCheckedText(sol: LiveSolution, state: SessionState): string {
+  const all = figuresChecked(sol, state);
+  if (all.length === 0) return '';
+  const what = (v: FigureVerdict): string => (v.result.labelText ? ` (${v.result.labelText})` : '');
+  const right = all.filter((v) => v.right).map((v) => `"${v.said}"${what(v)}`);
+  const wrong = all.filter((v) => !v.right).map((v) => `"${v.said}"${what(v)}, where the book's working has ${v.result.figure.raw}`);
+  return `Figures the interviewer checked against the book's working during the case, and told the student at the time. Your feedback must agree with these verdicts: never call a confirmed figure wrong or a rejected one right.
+Confirmed as right: ${right.join('; ') || '(none)'}.
+Told it did not match: ${wrong.join('; ') || '(none)'}.`;
+}
+
 export function feedbackRequest(sol: LiveSolution, state: SessionState): TurnRequest {
   const stats = timeInStages(state).map((t) => `${stageLabel(state, t.stage)}: ${t.seconds}s${t.endedBy ? ` (ended by ${t.endedBy})` : ''}`).join('; ');
   // A brainstorm is one of the parts of a case, but how it ended says nothing: what the student wrote is in the record below. Every
@@ -1505,11 +2025,12 @@ Recommendation: ${sol.recommendation}. Because: ${sol.because.join(' / ')}. Comm
   const ended = state.endReason === 'time_limit' ? 'because the time ran out' : state.endReason === 'ended_early' ? early : 'after the last stage';
   // A learning case has no clock, so how long each part took says nothing about the student.
   const session = learning ? `How the session went (the case had no clock, so time does not matter; how each exhibit ended): ${beats}` : `How the session went (time per stage, how each exhibit ended): ${stats}. ${beats}`;
+  const checked = figuresCheckedText(sol, state);
   const content = `The case prompt: ${sol.prompt}
 
 ${session}. The case ended ${ended}.
 Stages with no response from the student are missing from the record below: list them under "unfinished".
-
+${checked ? `${checked}\n` : ''}
 THE STUDENT'S WRITING, IN ORDER:
 ${writtenRecord(state) || '(nothing was written)'}
 
@@ -1777,6 +2298,24 @@ function applyTurn(st: StoredSession, turn: Turn, kind: TurnKind, now: number, h
   return coachSays(s, turn.message, now);
 }
 
+/** The part of the plan on the table, if there is one open. */
+const beatOnTheTable = (state: SessionState): Beat | undefined => {
+  const b = openBeat(state);
+  return b ? state.plan.beats[b.index] : undefined;
+};
+
+/** A turn that never went near the model's words, with the engine's verdicts in front of it and a rejection holding its score. */
+function withVerdicts(turn: Turn, verdicts: readonly FigureVerdict[], mode: LiveMode): Turn {
+  if (verdicts.length === 0) return turn;
+  const rejected = verdicts.some((v) => !v.right);
+  return {
+    ...turn,
+    message: withVerdictLines(turn.message, verdicts, mode),
+    assessment: rejected && turn.assessment === 'progress' ? 'partial' : turn.assessment,
+    beatComplete: turn.beatComplete && !rejected,
+  };
+}
+
 async function converse(deps: LiveDeps, userId: string, sessionId: string, text: string, refuse: Refuse, voice = false): Promise<LiveResponse> {
   const loaded0 = await deps.getSession(userId, sessionId);
   if (!loaded0) return refuse('That live case was not found.');
@@ -1812,7 +2351,10 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
   if (!saved) return refuse('Something else changed this case at the same moment. Try again.');
   const before = fingerprint(saved.state);
 
-  // 2. Ask the model.
+  // 2. Ask the model. What the figures in the member's message come to is the engine's, worked out from the write-up and the part on
+  // the table (issue #285), whatever the model says about them.
+  const mode = modeOf(saved.state);
+  const verdicts = kind === 'exhibit' ? checkFigures(sol, beatOnTheTable(saved.state), lastMemberMessage(saved.state)) : [];
   let turn: Turn | null = null;
   let used: Partial<Omit<Usage, 'calls'>> | undefined;
   try {
@@ -1822,14 +2364,15 @@ async function converse(deps: LiveDeps, userId: string, sessionId: string, text:
     // It never went near the model's words, so neither the interview register nor the progress test has anything to read (issue #130).
     turn =
       answer.stopReason === 'refusal'
-        ? refusedTurn(saved.state)
+        ? withVerdicts(refusedTurn(saved.state), verdicts, mode)
         : parseTurn(answer.text, privateNotes(sol, saved.state, help === 'lead'), help === 'lead' ? LEAD_FALLBACK : FALLBACK, isUntimed(saved.state) ? 1000 : 700, help, heldResults(sol, saved.state), {
-            mode: modeOf(saved.state),
+            mode,
             kind,
             memberText: lastMemberMessage(saved.state),
             partialRun: partialRun(saved.state),
             steered: steer,
             noExhibits: exhibitsTotal(saved.state) === 0,
+            verdicts,
           });
   } catch {
     turn = null;

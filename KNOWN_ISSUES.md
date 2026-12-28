@@ -718,6 +718,35 @@ move whenever the file does, so the quoted words are the reliable part):
   that lists it anyway produces a near-duplicate line under Left unfinished; nothing de-duplicates it. The same entry appears for a case
   ended early, where the parts after the end were never reached either, and goes into the logged case's notes ("Not finished: ...").
 
+## The engine's verdict on a member's figure (issue #285, 2026-12-28)
+
+`checkFigures`, `workedResults`, `withoutFigureVerdicts` and `figuresChecked` in `supabase/functions/_shared/liveCaseCoach.ts`. What
+it does is in README ("It says whether your figure is right"). What it leaves open:
+- **The model's own verdict is caught by wording.** `judgesAFigure` matches the shapes of the run that prompted the issue ("you have the
+  weekly costs right", "landed the rail figure correctly") and the obvious variants. A verdict worded some other way ("Nice, 1.2M it
+  is") goes through; the directive is the first line and this is the net, as with `withoutVerdicts`.
+- **After a member states a figure, an opening "Right." or "Exactly." goes too**, in every mode, because it reads as confirming the
+  figure. In an interview that word was also part of the neutral acknowledgement; what follows it in the sentence is kept.
+- **The tolerance is the issue's rule as written**: within 1% or half a unit of the last digit written, whichever is wider. So a figure
+  rounded to one significant digit is generous: "7M" is right for 6.6M, and "1M" is right for 1.2M.
+- **Signs are not compared** (a book prints a loss as "(5)", "-5" or a word), so a figure with the wrong sign is checked on its size.
+- **Pairing is by words, so it can pair wrongly.** A figure the member derived for some in-between step that the book does not list,
+  said next to a word that names one result, is compared with that result and can be rejected though it is right for what the member
+  meant. Two guards limit it: an operand of the member's own arithmetic is never judged, and a figure more than 1,000 times away from
+  the result its words name gets no verdict. Measured on the library, no result stated by its own label was ever rejected, but no
+  member's real text was available to measure the in-between case.
+- **A step's worked lines count only while that step is the part on the table.** An exhibit part that the plan took from a step does
+  not bring the step's lines with it (the plan does not record that link; out of scope while #287 changes `planBeats`), so on those
+  parts only the interviewer's tables are compared.
+- **Only the exhibit discussion is checked.** A figure stated in a clarifying question or in the starting direction gets no verdict,
+  though the model's own verdict is still taken out of a direction reply.
+- **The debrief's list is worked out again, not stored.** `figuresChecked` re-runs the check over the saved messages with the part that
+  was on the table at each one. A reply that was dropped because the case moved on while the model was thinking still has its member
+  message checked, so the debrief can list a verdict the member never read. A change to the check after a case was played changes what
+  that case's debrief is told.
+- **It takes effect only after `npx supabase functions deploy live-case`**, and cases already started pick it up on their next message
+  (nothing is stored in the plan).
+
 ## The timer-driven hint is gone, and the 30-minute hard stop is not (issue #188, 2026-11-18)
 
 - **What went.** The whole timer-driven hint path, which no client could reach: `nextNudgeAt` (it returned null unconditionally), its
