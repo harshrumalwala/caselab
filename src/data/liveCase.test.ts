@@ -50,6 +50,7 @@ import {
   type NudgeLevel,
   type SessionState,
 } from '../../supabase/functions/_shared/liveCase';
+import { brainstormQuestion } from '../domain/liveCase';
 
 const T0 = Date.parse('2026-11-12T15:00:00Z');
 const sec = (n: number) => n * 1000;
@@ -2151,5 +2152,48 @@ describe('a hand-in the member spoke', () => {
     expect(stageEndsAt(saveDraft(prompt, 'clarify', 'so um who pays', at(170), true))).toBe(stageEndsAt(prompt));
     const exhibit = toExhibits(plan(2), 30);
     expect(stageEndsAt(saveDraft(exhibit, 'exhibit', 'so um the off peak', at(40), true))).toBe(stageEndsAt(exhibit));
+  });
+});
+
+/**
+ * The brainstorm's question is said once, as the brainstorm opens, in a line neither brainstorm screen shows; the screen reads it back
+ * out of that line. These walk the real engine to the brainstorm, so a change to how the line is worded cannot quietly leave the member
+ * a blank box with no question above it.
+ */
+describe('the question the brainstorm screens show', () => {
+  const twoBrainstorms = () =>
+    buildPlan({
+      exhibits: [{ title: 'Exhibit 1: the numbers' }],
+      steps: [{ title: 'Exhibit 1: the numbers' }, { title: 'Brainstorm #1: Ways to grow' }, { title: 'Pick the cheaper plant' }, { title: 'Brainstorm 2: What could go wrong?' }],
+    });
+  const toFirstBrainstorm = (mode: 'practice' | 'interview' | 'learning') => {
+    let s = newSession(twoBrainstorms(), T0, 'Prompt text', mode);
+    s = ok(ready(s, at(10)));
+    s = ok(ready(s, at(20)));
+    s = ok(submit(s, 'My framework', at(30)));
+    s = ok(userSays(s, 'I would start with demand', at(40)));
+    s = endFrameworkStage(s, at(50));
+    s = nextBeat(s, at(200), 'independent');
+    expect(s.stage).toBe('brainstorm_think');
+    return s;
+  };
+
+  it('is the book\'s topic, on the thinking card and on the writing box, in every mode', () => {
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      let s = toFirstBrainstorm(mode);
+      expect(brainstormQuestion(s), mode).toBe('Brainstorm: Ways to grow');
+      s = ok(ready(s, at(210)));
+      expect(s.stage).toBe('brainstorm_write');
+      expect(brainstormQuestion(s), mode).toBe('Brainstorm: Ways to grow');
+    }
+  });
+
+  it('is the second brainstorm\'s own once that one opens, with its question mark kept', () => {
+    let s = ok(ready(toFirstBrainstorm('practice'), at(210)));
+    s = ok(submit(s, 'Price, volume', at(240)));
+    expect(s.stage).toBe('exhibits');
+    s = nextBeat(s, at(400), 'independent');
+    expect(s.stage).toBe('brainstorm_think');
+    expect(brainstormQuestion(s)).toBe('Brainstorm: What could go wrong?');
   });
 });

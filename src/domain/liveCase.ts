@@ -221,6 +221,22 @@ export function handInLine(view: Pick<LiveView, 'stage' | 'messages'>): string |
   return first && first.from === 'coach' && first.kind === 'text' ? first.text : null;
 }
 
+/** The engine's brainstorm line is the question followed by how long there is to think; these are those endings, in each mode. */
+const BRAINSTORM_THINK_ENDINGS = [' You have 30 seconds to think before you write.', ' Take a moment to think before you write, as long as you like.'];
+
+/**
+ * What the brainstorm on the screen asks, as the engine put it when the brainstorm opened ("Brainstorm: ways to grow"). The engine says
+ * it in the thinking stage, and neither the thinking card nor the writing box shows the conversation, so both read it from here. With
+ * two brainstorms it is the one that opened last. Null when there is no brainstorm line, or when it names no topic.
+ */
+export function brainstormQuestion(view: Pick<LiveView, 'messages'>): string | null {
+  const said = view.messages.findLast((m) => m.from === 'coach' && m.stage === 'brainstorm_think' && m.kind === 'notice' && /^Brainstorm\b/.test(m.text));
+  if (!said) return null;
+  const ending = BRAINSTORM_THINK_ENDINGS.find((e) => said.text.endsWith(e));
+  const question = (ending ? said.text.slice(0, -ending.length) : said.text).trim().replace(/\.$/, '');
+  return /^Brainstorm:\s*\S/.test(question) ? question : null;
+}
+
 /** What Bucket says (and how Bucket looks) right now, from the stage, the time left, and what just happened. */
 export function bucketLine(view: Pick<LiveView, 'stage' | 'sessionId' | 'frameworkPhase' | 'serverNow' | 'endsAt'> & { mode?: LiveView['mode'] }, now: number, lastWasHint: boolean): BucketLine {
   const seed = view.sessionId;

@@ -390,3 +390,25 @@ describe('the four hand-in boxes, on the real adapter', () => {
     }
   });
 });
+
+/** The brainstorm's question is said in a line neither brainstorm screen shows, so both put it at the top. */
+describe('the brainstorm question on screen', () => {
+  const opened = msg('brainstorm_think', 'notice', 'Brainstorm: ways to grow revenue. You have 30 seconds to think before you write.');
+
+  it('heads the thinking card', () => {
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'brainstorm_think', messages: [opened] })} />);
+    expect(screen.getByRole('heading', { name: 'Brainstorm: ways to grow revenue' })).toBeInTheDocument();
+  });
+
+  it('stands above the box the ideas are written in', () => {
+    const write = msg('brainstorm_write', 'notice', 'Write your ideas now. You have a minute and a half.', 2);
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'brainstorm_write', stageEndsAt: NOW + 90_000, messages: [opened, write] })} />);
+    expect(screen.getByRole('heading', { name: 'Brainstorm: ways to grow revenue' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Your ideas')).toBeInTheDocument();
+  });
+
+  it('leaves the card its own title when the brainstorm names no topic', () => {
+    render(<LiveSessionScreen s={session()} view={liveView({ stage: 'brainstorm_think', messages: [] })} />);
+    expect(screen.getByRole('heading', { name: 'Think about the brainstorm' })).toBeInTheDocument();
+  });
+});

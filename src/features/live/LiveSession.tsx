@@ -4,7 +4,7 @@ import type { LiveView } from '../../data/liveCase';
 import { browserSpeech, type SpeechApi } from '../../data/speech';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
-import { bucketLine, formatClock, handInLine, isThinking } from '../../domain/liveCase';
+import { brainstormQuestion, bucketLine, formatClock, handInLine, isThinking } from '../../domain/liveCase';
 import { BucketSays } from './BucketSays';
 import { ChatInput, ClockBar, ExhibitView, Scratchpad, Thread, ThreadLines, WriteBox } from './liveParts';
 import type { LiveSession } from './useLiveSession';
@@ -180,6 +180,8 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
   const earlier = view.exhibits.filter((e) => e !== onTable);
   const writing = WRITE_TEXT[view.stage];
   const thinking = THINK_TEXT[view.stage];
+  // The question a brainstorm asks is said as it opens, in a message neither brainstorm screen shows, so both put it at the top.
+  const question = view.stage === 'brainstorm_think' || view.stage === 'brainstorm_write' ? brainstormQuestion(view) : null;
   const thread = view.messages;
 
   const untimed = view.mode === 'learning';
@@ -269,7 +271,7 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
           <div className="flex items-start gap-3">
             <Brain className="mt-0.5 size-5 shrink-0 text-accent-text" aria-hidden />
             <div>
-              <h2 className="text-lg font-bold text-ink">{thinking.title}</h2>
+              <h2 className="text-lg font-bold text-ink">{question ?? thinking.title}</h2>
               <p className="mt-1 text-sm text-ink-2">{thinking.body}</p>
             </div>
           </div>
@@ -376,6 +378,7 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
 
       {(view.stage === 'brainstorm_write' || view.stage === 'recommend_write') && writing && (
         <div key={key} className="space-y-4">
+          {question && <h2 className="text-lg font-bold text-ink">{question}</h2>}
           <WriteBox
             draftKey={writing.key}
             initial={view.drafts[writing.key] ?? ''}
