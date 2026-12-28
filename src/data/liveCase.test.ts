@@ -272,6 +272,113 @@ describe('the exhibits and the steps of one case, together', () => {
 });
 
 /**
+ * Many books title their exhibits by subject and number them only in the steps ("Why costs rose (Exhibit 2)"). Such a step goes with the
+ * Nth exhibit the member is shown, so it is not planned again as a part with nothing on the table (issue #287).
+ */
+describe('a step that names an exhibit by number, beside exhibits titled by subject', () => {
+  const beats = (exhibits: { title: string }[], steps: string[]) => buildPlan({ exhibits, steps: steps.map((title) => ({ title })) }).beats;
+  const guide = { title: 'Interviewer guidance: the answer' };
+
+  it("goes with the Nth exhibit the member is shown, not counting the interviewer's own table, and adds no part", () => {
+    const exhibits = [{ title: 'Revenue by region' }, guide, { title: 'Cost per unit' }];
+    expect(beats(exhibits, ['Framework', 'Read the regions (Exhibit 1)', 'Size the market', 'Why costs rose (Exhibit 2)', 'Recommendation'])).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'step', index: 2, topic: 'Size the market' },
+      { kind: 'exhibit', index: 2 },
+    ]);
+    // Two parts, so the case is planned for two: four minutes less than when the named step was a third part of its own.
+    const p = buildPlan({ exhibits, steps: [{ title: 'Read the regions (Exhibit 1)' }, { title: 'Why costs rose (Exhibit 2)' }] });
+    expect(p.beats.map((b) => b.kind)).toEqual(['exhibit', 'exhibit']);
+    expect([(p.exhibitMs ?? 0) / 60_000, (p.limitMs ?? 0) / 60_000]).toEqual([12, 27]);
+  });
+
+  it('puts the exhibit where the step naming it sits, as a title carrying the number always has', () => {
+    expect(beats([{ title: 'Monthly sales' }, { title: 'Store costs' }], ['Size the market', 'Exhibit #2: where the costs go', 'Exhibit #1: the sales trend'])).toEqual([
+      { kind: 'step', index: 0, topic: 'Size the market' },
+      { kind: 'exhibit', index: 0 },
+      { kind: 'exhibit', index: 1 },
+    ]);
+  });
+
+  it('still matches a title that carries the number first, wherever that exhibit sits', () => {
+    // By place the step would be the first exhibit; the title carrying its number wins, so the sizing step comes before it.
+    expect(beats([{ title: 'Market share' }, { title: 'Exhibit 1: Costs' }], ['Size the market', 'Exhibit 1: what the costs show'])).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'step', index: 0, topic: 'Size the market' },
+      { kind: 'exhibit', index: 1 },
+    ]);
+  });
+
+  it("reads by place a number only the interviewer's table carries, and keeps its own part for a number past the exhibits shown", () => {
+    const hidden = { title: 'Exhibit 1 guidance for the interviewer' };
+    expect(beats([hidden, { title: 'Monthly sales' }, { title: 'Store costs' }], ['Reading Exhibit 1 (the sales)', 'Size the market'])).toEqual([
+      { kind: 'exhibit', index: 1 },
+      { kind: 'exhibit', index: 2 },
+      { kind: 'step', index: 1, topic: 'Size the market' },
+    ]);
+    // The book's Exhibit 3 is the interviewer's: the step is the only place its analysis happens, so it is a part of its own.
+    expect(beats([{ title: 'Monthly sales' }, { title: 'Store costs' }, { title: 'Exhibit 3: interviewer guidance' }], ['Exhibit 3: choose among the options'])).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'exhibit', index: 1 },
+      { kind: 'step', index: 0, topic: 'choose among the options' },
+    ]);
+    // A case whose only table is the interviewer's has no exhibit in any place.
+    expect(beats([{ title: 'Exhibit 1: sales force options (for the interviewer)' }], ['How to sell (Exhibit 1)'])).toEqual([{ kind: 'step', index: 0, topic: 'How to sell (Exhibit 1)' }]);
+  });
+
+  it('does not claim a place whose exhibit carries another number, nor read a letter by place', () => {
+    // The book printed two tables under Exhibit 1, so the second place is not its Exhibit 2.
+    expect(beats([{ title: 'Exhibit #1: Revenue' }, { title: 'Exhibit #1: Costs' }, { title: 'Customer survey' }], ['Exhibit 2: what customers say'])).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'exhibit', index: 1 },
+      { kind: 'exhibit', index: 2 },
+      { kind: 'step', index: 0, topic: 'what customers say' },
+    ]);
+    // A place whose title carries a lettered part of the same number is that number's ("Exhibit 1a" is part of Exhibit 1).
+    expect(beats([{ title: 'Exhibit 1a: Revenue' }, { title: 'Exhibit 1b: Share' }, { title: 'Exhibit 2: Margin' }], ['Exhibit 1: market share and revenue'])).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'exhibit', index: 1 },
+      { kind: 'exhibit', index: 2 },
+    ]);
+    expect(beats([{ title: 'Monthly sales' }, { title: 'Store costs' }], ['Test the price change (Exhibit B)'])).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'exhibit', index: 1 },
+      { kind: 'step', index: 0, topic: 'Test the price change (Exhibit B)' },
+    ]);
+  });
+
+  it('never plans a step matched to an exhibit as a talked-through part as well', () => {
+    const exhibits = [{ title: 'Sales by store' }, guide, { title: 'Staff hours' }, { title: 'Survey of shoppers' }];
+    const steps = ['Exhibit 1: read the sales', 'Exhibit 1: what the sales mean', 'Brainstorm: ways to grow', 'Hours against sales (Exhibit 2)', 'Exhibits 3: what shoppers want'];
+    const p = buildPlan({ exhibits, steps: steps.map((title) => ({ title })) });
+    expect(p.beats.filter((b) => b.kind === 'step')).toEqual([]);
+    expect(p.beats).toEqual([
+      { kind: 'exhibit', index: 0 },
+      { kind: 'brainstorm', index: 2, topic: 'ways to grow' },
+      { kind: 'exhibit', index: 2 },
+      { kind: 'exhibit', index: 3 },
+    ]);
+  });
+
+  it('leaves a plan already saved in a running session as it was saved', () => {
+    // A session started before this change carries the extra part in its plan; the engine runs the plan it was given.
+    const saved: CasePlan = {
+      beats: [{ kind: 'exhibit', index: 0 }, { kind: 'exhibit', index: 2 }, { kind: 'step', index: 3, topic: 'Why costs rose (Exhibit 2)' }],
+      hasBrainstorm: false,
+      brainstormTopic: '',
+      exhibitMs: 16 * 60_000,
+      limitMs: 31 * 60_000,
+    };
+    const copy = structuredClone(saved);
+    let s = toExhibits(saved, 10);
+    s = nextBeat(s, at(200), 'independent');
+    s = nextBeat(settle(s, at(400)), at(400), 'independent');
+    expect(s.plan).toEqual(copy);
+    expect(s.beats.map((b) => b.index)).toEqual([0, 1, 2]);
+  });
+});
+
+/**
  * A part of the case that is talked through says what it is about before it asks for anything (issue #163). An exhibit names its own
  * subject on the table; a step of the analysis hands over nothing, so the engine opens it with the book's step title — and with
  * nothing else of the step, because the rest of it is the answer the member is there to reach.

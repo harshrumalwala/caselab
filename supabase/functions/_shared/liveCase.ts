@@ -204,7 +204,31 @@ const isRecommendationStep = (title: string): boolean => RECOMMENDATION_STEP.tes
  * ("Read the exhibits and split the population" names no exhibit).
  */
 const EXHIBIT_LABEL_ANYWHERE = /\b(?:exhibits?|exh|figures?|figs?|appendix|appendices|attachments?|charts?|tables?|graphs?)\s*#?\s*(\d{1,2}[a-z]?|(?<=[\s#])[a-z])\b/gi;
-const exhibitLabels = (title: string): string[] => [...title.matchAll(EXHIBIT_LABEL_ANYWHERE)].map((m) => m[1].toLowerCase());
+/** The book's labels in a title, lower-cased ("2", "1a", "b"). Exported for `npm run audit:live`, which reads step titles the same way. */
+export const exhibitLabels = (title: string): string[] => [...title.matchAll(EXHIBIT_LABEL_ANYWHERE)].map((m) => m[1].toLowerCase());
+/** The number at the front of a label ("2" for "2", "1" for "1a"), or NaN for a letter. */
+export const labelNumber = (label: string): number => (/^\d+/.test(label) ? Number.parseInt(label, 10) : Number.NaN);
+
+/**
+ * The exhibit a step names by number when no exhibit the member is shown carries that number in its title (issue #287): the Nth one the
+ * member is shown, counting only those. Many books title their exhibits by subject ("Revenue opportunity") and number them only in the
+ * steps ("Exhibit #2: ..."), and an interviewer's table in between is never shown, so the member's Nth exhibit is the book's Exhibit N.
+ *
+ * It is the Nth shown exhibit or nothing. A number past the count of shown exhibits matches nothing: that step is about a table the member
+ * never sees, and is the only place its analysis happens. Nor does a place whose exhibit carries another number of its own ("Exhibit #1:
+ * Costs" in second place, because the book printed two tables under one number): there the order of the list is not the book's
+ * numbering, and the step keeps its part rather than claim a table it is not about. Only a plain number is read by place; "Exhibit 1a"
+ * and "Exhibit B" are left to the labels.
+ */
+export function exhibitInPlace(named: readonly string[], labels: readonly (readonly string[])[]): number {
+  for (const n of named) {
+    if (!/^\d+$/.test(n)) continue;
+    const place = Number.parseInt(n, 10) - 1;
+    if (place < 0 || place >= labels.length) continue;
+    if (labels[place].every((l) => labelNumber(l) === place + 1)) return place;
+  }
+  return -1;
+}
 
 /**
  * A step the framework stages have already done, read the same way as the closing recommendation: by the **head** of the title. The
@@ -248,8 +272,10 @@ function sameSubject(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
  * Which exhibit a step is the discussion of, as a place in the candidate list, or -1 for a step that stands on its own. The only link
  * between the two lists in a write-up is what the step calls itself, so it is read in two ways:
  *
- *  - **The book's label settles it.** "Exhibit 2: why the suburban shops lag" is the discussion of Exhibit 2 and nothing else. A step
- *    that names an exhibit the member is never handed (the interviewer's own) matches nothing and keeps its beat: it is then the only
+ *  - **The book's label settles it.** "Exhibit 2: why the suburban shops lag" is the discussion of Exhibit 2 and nothing else: the
+ *    shown exhibit whose title carries the 2 when there is one, and otherwise the second exhibit the member is shown (`exhibitInPlace`,
+ *    issue #287), since many books number their exhibits only in the steps. A step that names a number no shown exhibit can be (past the
+ *    end of the list, say, where only the interviewer's own table carries it) matches nothing and keeps its beat: it is then the only
  *    place that analysis happens.
  *  - **Otherwise the subject does.** "Cost structure" beside an exhibit called "Cost structure of the client" is the same thing said
  *    twice. A duplicated beat is worse than a dropped one, so the doubt goes this way: a step that shares nearly all of its words with
@@ -257,7 +283,10 @@ function sameSubject(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
  */
 function stepsAbout(title: string, labels: readonly string[][], words: readonly Set<string>[]): number {
   const named = exhibitLabels(title);
-  if (named.length > 0) return labels.findIndex((l) => named.some((n) => l.includes(n)));
+  if (named.length > 0) {
+    const carried = labels.findIndex((l) => named.some((n) => l.includes(n)));
+    return carried >= 0 ? carried : exhibitInPlace(named, labels);
+  }
   const mine = subjectWords(title);
   return words.findIndex((w) => sameSubject(mine, w));
 }

@@ -31,6 +31,8 @@ export async function loadRules() {
   return {
     isInterviewerSideExhibit: liveCase.isInterviewerSideExhibit,
     buildPlan: liveCase.buildPlan,
+    exhibitLabels: liveCase.exhibitLabels,
+    labelNumber: liveCase.labelNumber,
     readSolution: coach.readSolution,
     isFullSolution: coach.isFullSolution,
     interviewerVoice: coach.interviewerVoice,
@@ -331,6 +333,66 @@ export function interviewerAsides(live, interviewerVoice, hasTell) {
   };
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// A step that names an exhibit (issue #287)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Why a step that names an exhibit by number can rightly be a part of its own, talked through with nothing on the table. Anything else
+ * is the defect of issue #287 — the member is handed the exhibit and then asked about it again as a separate part — and fails the
+ * command. The reasons are read here from the titles, not from the engine's own matching, so a change to `buildPlan` that brings the
+ * defect back is caught rather than explained away.
+ */
+export const OWN_PART_REASONS = {
+  past: 'a number past the exhibits shown',
+  otherNumber: 'that place holds another number',
+  lettered: 'a lettered part no title carries',
+};
+
+/** The labels a step names that start with a number ("2", "1a"): what "naming an exhibit by number" means here. */
+const numberedLabels = (title, exhibitLabels) => exhibitLabels(String(title ?? '')).filter((l) => /^\d/.test(l));
+
+/** The reason a step naming these labels keeps a part of its own, given the labels on the exhibits the member is shown; null for none. */
+export function ownPartReason(named, shownLabels, labelNumber) {
+  const reasons = named.map((label) => {
+    if (shownLabels.some((l) => l.includes(label))) return null; // a shown title carries it: the step is that exhibit's
+    if (!/^\d+$/.test(label)) return OWN_PART_REASONS.lettered;
+    const n = Number.parseInt(label, 10);
+    if (n < 1 || n > shownLabels.length) return OWN_PART_REASONS.past;
+    if (shownLabels[n - 1].some((l) => labelNumber(l) !== n)) return OWN_PART_REASONS.otherNumber;
+    return null; // the Nth exhibit shown is the one it names
+  });
+  return reasons.length > 0 && reasons.every(Boolean) ? reasons[0] : null;
+}
+
+/**
+ * Every part of the plan that is a step naming an exhibit by number, with the reason it is a part (or null), and the steps naming a
+ * number that were read by place although an interviewer's table carries that number (issue #287 asks for those to be counted, so a step
+ * that really is the only place a hidden table is analysed can be spotted).
+ */
+export function namedSteps(live, plan, rules) {
+  const { isInterviewerSideExhibit, exhibitLabels, labelNumber } = rules;
+  const exhibits = live?.exhibits ?? [];
+  const steps = live?.steps ?? [];
+  const shownLabels = exhibits.filter((e) => !isInterviewerSideExhibit(e)).map((e) => exhibitLabels(e.title ?? ''));
+  const hiddenLabels = exhibits.filter((e) => isInterviewerSideExhibit(e)).map((e) => exhibitLabels(e.title ?? ''));
+  const parts = new Set(plan.beats.filter((b) => b.kind === 'step').map((b) => b.index));
+  const asked = new Set(plan.beats.filter((b) => b.kind === 'brainstorm').map((b) => b.index));
+  const own = [];
+  let byPlaceHidden = 0;
+  steps.forEach((s, index) => {
+    const named = numberedLabels(s?.title, exhibitLabels);
+    if (named.length === 0) return;
+    if (parts.has(index)) {
+      own.push({ step: index + 1, reason: ownPartReason(named, shownLabels, labelNumber) });
+      return;
+    }
+    if (asked.has(index) || shownLabels.some((l) => named.some((n) => l.includes(n)))) return;
+    if (named.some((n) => hiddenLabels.some((l) => l.includes(n)))) byPlaceHidden += 1;
+  });
+  return { own, byPlaceHidden };
+}
+
 /** Why a write-up is not offered for live practice. Descriptive only: `isFullSolution` is what decides. */
 function whyNotEligible(raw, live) {
   const reasons = [];
@@ -383,6 +445,7 @@ export function auditCase(raw, rules, caps) {
   if (readCount > exhibits.length && live) cuts.push(`exhibits read by the live case: ${readCount} of ${exhibits.length} kept`);
   const asides = promptAsides(raw.prompt);
   const interviewer = interviewerAsides(live, interviewerVoice, hasTell);
+  const named = live ? namedSteps(live, plan, rules) : { own: [], byPlaceHidden: 0 };
 
   const notWhole = fidelity.filter((f) => f.live.cut.length + f.full.cut.length > 0);
   const flags = [];
@@ -397,6 +460,7 @@ export function auditCase(raw, rules, caps) {
   if (namesTheBook(asides)) flags.push('prompt_names_the_book');
   if (talksAboutTheCase(asides)) flags.push('prompt_talks_about_the_case');
   if (interviewer.labels.length > 0) flags.push('interviewer_names_the_book');
+  if (named.own.some((p) => p.reason === null)) flags.push(NAMED_STEP_BREACH);
 
   return {
     name: String(raw.name ?? ''),
@@ -411,7 +475,10 @@ export function auditCase(raw, rules, caps) {
       // A brainstorm with a part of the case after it: it is asked in the middle, where the book asks for it (issue #133).
       brainstormsBeforeAPart: plan.beats.filter((b, i) => b.kind === 'brainstorm' && plan.beats.slice(i + 1).some((x) => x.kind !== 'brainstorm')).length,
       hasBrainstorm: Boolean(plan.hasBrainstorm),
+      // A part talked through with no topic: the member is told only that there is another part (issue #286 needs the count).
+      stepsWithoutTopic: plan.beats.filter((b) => b.kind === 'step' && !b.topic).length,
     },
+    namedSteps: named,
     exhibits: { inWriteUp: readCount, read: exhibits.length, shown: shown.length, hidden: hidden.length },
     shown,
     hidden,
@@ -460,6 +527,7 @@ export const FLAGS = [
   'prompt_names_the_book',
   'prompt_talks_about_the_case',
   'interviewer_names_the_book',
+  'step_names_an_exhibit',
 ];
 
 /** The one flag the command fails on: an exhibit a member can be shown is not the whole of what the write-up holds. */
@@ -467,6 +535,9 @@ export const BREACH = 'exhibit_not_whole';
 
 /** The other flag the command fails on: the opening the member reads tells them the case came out of a book. */
 export const PROMPT_BREACH = 'prompt_names_the_book';
+
+/** The third: a step that names an exhibit the member is shown is planned as a part of its own as well (issue #287). */
+export const NAMED_STEP_BREACH = 'step_names_an_exhibit';
 
 const tally = (values) => values.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map());
 const sum = (values) => values.reduce((t, v) => t + v, 0);
@@ -536,6 +607,12 @@ export function summarise({ cases, folded, caps, read }) {
     interviewerDroppedWhole: sum(cases.map((c) => c.interviewer?.droppedWhole ?? 0)),
     interviewerCasesDropped: cases.filter((c) => (c.interviewer?.dropLabels ?? []).length > 0).length,
     interviewerDropRules: tally(cases.flatMap((c) => c.interviewer?.dropLabels ?? [])),
+    // Over every write-up, as issue #287 measured it: a step naming an exhibit by number that is still a part of its own, and why.
+    namedStepParts: sum(cases.map((c) => c.namedSteps?.own.length ?? 0)),
+    namedStepCases: cases.filter((c) => (c.namedSteps?.own.length ?? 0) > 0).length,
+    namedStepReasons: tally(cases.flatMap((c) => c.namedSteps?.own ?? []).map((p) => p.reason ?? 'none (fails the command)')),
+    namedStepsByPlaceHidden: sum(cases.map((c) => c.namedSteps?.byPlaceHidden ?? 0)),
+    stepsWithoutTopic: sum(cases.map((c) => c.beats.stepsWithoutTopic ?? 0)),
     flags: tally(cases.flatMap((c) => c.flags)),
     flagged: cases.filter((c) => c.flags.length > 0).length,
     caps,
@@ -602,6 +679,14 @@ export function formatSummary(s) {
     pad('cases that work through both kinds', s.bothKinds),
     'Beats per case',
     ...[1, 2, 3, 4, 5, 6, 7, 8].map(beat),
+    '',
+    'Steps that name an exhibit by number (every write-up: issue #287)',
+    pad('still a part of their own', s.namedStepParts),
+    pad('  cases with one', s.namedStepCases),
+    'Why (anything not listed here fails the command)',
+    ...counted(s.namedStepReasons, [...Object.values(OWN_PART_REASONS), 'none (fails the command)']),
+    pad('read by place, an interviewer table has it', s.namedStepsByPlaceHidden),
+    pad('parts talked through with no topic', s.stepsWithoutTopic),
     '',
     'What the prompt says (the member reads it word for word)',
     pad('prompts that name the book or how it prints something', s.promptsNamingTheBook),
@@ -700,6 +785,7 @@ function caseLines(c) {
   if ((c.asides ?? []).length > 0) lines.push(`  prompt ${c.asides.join('; ')}`);
   if ((c.interviewer?.labels ?? []).length > 0)
     lines.push(`  held   ${c.interviewer.labels.join('; ')} — ${c.interviewer.sentences} sentence(s), ${c.interviewer.afterVoice} the reply filter cannot take it out of`);
+  for (const p of c.namedSteps?.own ?? []) lines.push(`  part   step ${p.step} names an exhibit and is a part of its own — ${p.reason ?? 'NO REASON'}`);
   lines.push(`flags: ${c.flags.join(', ') || 'none'}`);
   return lines.join('\n');
 }
@@ -752,6 +838,11 @@ export function formatReport(result, { dir, files, at, commit = 'unknown' }) {
     '- `interviewer_names_the_book`: a fact or a clarifying answer the interviewer holds names the book, the casebook or the',
     '  authors. The coach reads a fact out when the member asks for it, so it can reach a member the way a prompt does. Reported, not',
     '  failed: the reply filter takes the narrator off a fact by itself, and the count that matters is the one it cannot.',
+    '- `step_names_an_exhibit`: a step that names an exhibit by number is planned as a part of its own, talked through with nothing on',
+    '  the table, although an exhibit the member is shown carries that number or sits in that place. The member would be handed the',
+    '  exhibit and then asked about it again (issue #287). **This one also fails the command.** A step naming a number past the exhibits',
+    '  the member is shown, or a place whose exhibit carries another number, or a lettered part no title carries, is a part of its own',
+    '  by right and is listed under its case with the reason.',
     '',
     `## Exhibits that do not reach the member whole (${notWhole.length})`,
     '',
@@ -879,7 +970,14 @@ async function main(argv) {
     for (const c of named) console.error(`  ${c.name}${c.book ? ` — ${c.book}` : ''}: ${c.asides.join('; ')}`);
     console.error('See "Prompts that are not only the case" in the report.');
   }
-  return notWhole.length + named.length > 0 ? 1 : 0;
+  // Third: a step that names an exhibit the member is shown is planned as a separate part as well, so the member does it twice.
+  const twice = result.cases.filter((c) => c.flags.includes(NAMED_STEP_BREACH));
+  if (twice.length > 0) {
+    console.error(`\n${twice.length} case(s) plan a step that names an exhibit as a part of its own:`);
+    for (const c of twice) console.error(`  ${c.name}${c.book ? ` — ${c.book}` : ''}: step ${c.namedSteps.own.filter((p) => p.reason === null).map((p) => p.step).join(', ')}`);
+    console.error('See the case in "Every case" in the report.');
+  }
+  return notWhole.length + named.length + twice.length > 0 ? 1 : 0;
 }
 
 // Run only when this file is the command. The rules are TypeScript, so an older Node is restarted with type stripping switched on.
