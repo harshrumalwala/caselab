@@ -283,17 +283,7 @@ export function Thread({ messages, pending, typing }: { messages: Message[]; pen
   }, [messages.length, pending, typing]);
   return (
     <div className="space-y-3" aria-live="polite" aria-label="Conversation">
-      {messages.map((m) =>
-        m.kind === 'notice' || m.kind === 'exhibit' ? (
-          <p key={m.id} className={`whitespace-pre-line rounded-xl px-4 py-3 text-sm leading-relaxed ${m.id === 1 ? 'border-2 border-ink/80 bg-sun-soft font-medium text-ink' : 'bg-surface-2 text-ink-2'}`}>
-            {m.text}
-          </p>
-        ) : (
-          <Bubble key={m.id} mine={m.from === 'user'} hint={m.kind === 'hint'}>
-            {m.text}
-          </Bubble>
-        ),
-      )}
+      <ThreadLines messages={messages} />
       {pending && <Bubble mine>{pending}</Bubble>}
       {typing && (
         <p className="flex items-center gap-2 text-xs font-medium text-muted" role="status">
@@ -308,6 +298,21 @@ export function Thread({ messages, pending, typing }: { messages: Message[]; pen
       )}
       <div ref={end} />
     </div>
+  );
+}
+
+/** The messages themselves, each drawn as the conversation draws it: the case prompt (the first message) in its own style. */
+export function ThreadLines({ messages }: { messages: Message[] }) {
+  return messages.map((m) =>
+    m.kind === 'notice' || m.kind === 'exhibit' ? (
+      <p key={m.id} className={`whitespace-pre-line rounded-xl px-4 py-3 text-sm leading-relaxed ${m.id === 1 ? 'border-2 border-ink/80 bg-sun-soft font-medium text-ink' : 'bg-surface-2 text-ink-2'}`}>
+        {m.text}
+      </p>
+    ) : (
+      <Bubble key={m.id} mine={m.from === 'user'} hint={m.kind === 'hint'}>
+        {m.text}
+      </Bubble>
+    ),
   );
 }
 
