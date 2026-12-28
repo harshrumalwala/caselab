@@ -6,15 +6,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildPlan, isInterviewerSideExhibit } from '../../supabase/functions/_shared/liveCase';
+import { buildPlan, exhibitLabels, isInterviewerSideExhibit, labelNumber } from '../../supabase/functions/_shared/liveCase';
 import { givenOnRequest, hasTell, interviewerVoice, isFullSolution, planFor, readSolution } from '../../supabase/functions/_shared/liveCaseCoach';
 import { LIVE_EXHIBIT_LIMITS, SOLUTION_EXHIBIT_LIMITS, parseBookSolution, parseSolutionExhibit } from '../domain/bookSolution';
 import { exhibitLoss } from '../domain/exhibitFidelity';
-import { DROPPED_RULES, FLAGS, INTERVIEWER_RULES, PROMPT_BREACH, PROMPT_RULES, audit, auditCase, describeCommit, formatReport, formatSummary, lossKind, measureCaps, promptAsides, readSolutionFiles, summarise, type AuditRules } from '../../scripts/liveCaseAudit.mjs';
+import { DROPPED_RULES, FLAGS, INTERVIEWER_RULES, NAMED_STEP_BREACH, OWN_PART_REASONS, PROMPT_BREACH, PROMPT_RULES, audit, auditCase, describeCommit, formatReport, formatSummary, lossKind, measureCaps, promptAsides, readSolutionFiles, summarise, type AuditRules } from '../../scripts/liveCaseAudit.mjs';
 
 const rules: AuditRules = {
   isInterviewerSideExhibit,
   buildPlan,
+  exhibitLabels,
+  labelNumber,
   readSolution,
   isFullSolution,
   givenOnRequest,
@@ -452,6 +454,67 @@ describe('what the interviewer holds', () => {
     const clean = formatReport(audit([writeUp()], rules, caps), { dir: 'private-data/solutions', files: 1, at: 'now' });
     expect(clean).toContain('## What the interviewer holds that names the book (0)');
     expect(clean).toContain('None: everything the interviewer holds is held as the interviewer.');
+  });
+});
+
+/**
+ * A step that names an exhibit by number is never planned as a part of its own beside the exhibit it names (issue #287), and the command
+ * fails if one is. The plans here come from the real engine; one test swaps in a plan that has the defect, to show the guard sees it.
+ */
+describe('a step that names an exhibit', () => {
+  const titled = (...titles: string[]) => titles.map((title) => exhibit({ title }));
+  const stepsOf = (...titles: string[]) => titles.map((title, i) => ({ title, body: `b${i}` }));
+
+  it('passes a case whose named steps go with the exhibits shown, in order, and counts nothing', () => {
+    const c = one({ exhibits: titled('Revenue by region', 'Interviewer guidance: the answer', 'Cost per unit'), steps: stepsOf('Read the regions (Exhibit 1)', 'Why costs rose (Exhibit 2)') });
+    expect(c.namedSteps).toEqual({ own: [], byPlaceHidden: 0 });
+    expect(c.flags).not.toContain(NAMED_STEP_BREACH);
+  });
+
+  it('fails a plan that also talks a named step through as a part of its own', () => {
+    const raw = writeUp({ exhibits: titled('Revenue by region', 'Cost per unit'), steps: stepsOf('Read the regions (Exhibit 1)', 'Why costs rose (Exhibit 2)') });
+    // The engine before issue #287: the step matched nothing, so it was a part after the exhibits.
+    const before = { ...rules, planFor: () => ({ ...buildPlan({ exhibits: [], steps: [] }), beats: [{ kind: 'exhibit' as const, index: 0 }, { kind: 'exhibit' as const, index: 1 }, { kind: 'step' as const, index: 1 }] }) };
+    const c = auditCase(raw, before, caps);
+    expect(c.namedSteps?.own).toEqual([{ step: 2, reason: null }]);
+    expect(c.flags).toContain(NAMED_STEP_BREACH);
+    expect(FLAGS).toContain(NAMED_STEP_BREACH);
+    const report = formatReport(audit([raw], before, caps), { dir: 'x', files: 1, at: 'now' });
+    expect(report).toContain('part   step 2 names an exhibit and is a part of its own — NO REASON');
+  });
+
+  it('lists a named step that is rightly a part of its own, with its reason, without failing', () => {
+    const past = one({ exhibits: titled('Exhibit 1: Sales', 'Exhibit 2: Costs', 'Exhibit 3: interviewer guidance'), steps: stepsOf('Exhibit 3: choose among the options') });
+    expect(past.namedSteps?.own).toEqual([{ step: 1, reason: OWN_PART_REASONS.past }]);
+    const other = one({ exhibits: titled('Exhibit #1: Revenue', 'Exhibit #1: Costs', 'Customer survey'), steps: stepsOf('Exhibit 2: what customers say') });
+    expect(other.namedSteps?.own).toEqual([{ step: 1, reason: OWN_PART_REASONS.otherNumber }]);
+    const lettered = one({ exhibits: titled('Monthly sales', 'Store costs'), steps: stepsOf('Exhibits 1a and 1b: form a view first') });
+    expect(lettered.namedSteps?.own).toEqual([{ step: 1, reason: OWN_PART_REASONS.lettered }]);
+    for (const c of [past, other, lettered]) expect(c.flags).not.toContain(NAMED_STEP_BREACH);
+  });
+
+  it("counts a step read by place although the interviewer's table carries the number", () => {
+    const c = one({ exhibits: titled('Exhibit 1 guidance for the interviewer', 'Route map'), steps: stepsOf('Reading Exhibit 1 (the map)') });
+    expect(c.namedSteps).toEqual({ own: [], byPlaceHidden: 1 });
+  });
+
+  it('sums them in the summary over every write-up, with the parts that have no topic', () => {
+    const result = audit(
+      [
+        writeUp({ name: 'Past Co.', exhibits: titled('Exhibit 1: Sales', 'Exhibit 3: interviewer guidance'), steps: stepsOf('Exhibit 3: choose among the options', 'Why the north lags') }),
+        writeUp({ name: 'Map Co.', exhibits: titled('Exhibit 1 guidance for the interviewer', 'Route map'), steps: stepsOf('Reading Exhibit 1 (the map)') }),
+      ],
+      rules,
+      caps,
+    );
+    const s = summarise(result);
+    expect(s).toMatchObject({ namedStepParts: 1, namedStepCases: 1, namedStepsByPlaceHidden: 1, stepsWithoutTopic: 1 });
+    expect(s.namedStepReasons.get(OWN_PART_REASONS.past)).toBe(1);
+    expect(s.flags.get(NAMED_STEP_BREACH) ?? 0).toBe(0);
+    const text = formatSummary(s);
+    expect(text).toContain('Steps that name an exhibit by number');
+    expect(text).toContain('parts talked through with no topic');
+    for (const reason of Object.values(OWN_PART_REASONS)) expect(text).toContain(reason);
   });
 });
 

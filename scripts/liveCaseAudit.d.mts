@@ -1,4 +1,4 @@
-import type { buildPlan, isInterviewerSideExhibit } from '../supabase/functions/_shared/liveCase';
+import type { buildPlan, exhibitLabels, isInterviewerSideExhibit, labelNumber } from '../supabase/functions/_shared/liveCase';
 import type { givenOnRequest, hasTell, interviewerVoice, isFullSolution, planFor, readSolution } from '../supabase/functions/_shared/liveCaseCoach';
 import type { ExhibitLimits, parseBookSolution, parseSolutionExhibit } from '../src/domain/bookSolution';
 import type { ExhibitLoss, exhibitLoss } from '../src/domain/exhibitFidelity';
@@ -7,6 +7,8 @@ import type { ExhibitLoss, exhibitLoss } from '../src/domain/exhibitFidelity';
 export interface AuditRules {
   isInterviewerSideExhibit: typeof isInterviewerSideExhibit;
   buildPlan: typeof buildPlan;
+  exhibitLabels: typeof exhibitLabels;
+  labelNumber: typeof labelNumber;
   readSolution: typeof readSolution;
   isFullSolution: typeof isFullSolution;
   givenOnRequest: typeof givenOnRequest;
@@ -43,7 +45,8 @@ export type AuditFlag =
   | 'exhibit_text_shortened'
   | 'prompt_names_the_book'
   | 'prompt_talks_about_the_case'
-  | 'interviewer_names_the_book';
+  | 'interviewer_names_the_book'
+  | 'step_names_an_exhibit';
 
 export interface ShownExhibit {
   /** Its place in the write-up's own list of exhibits, from 1. */
@@ -79,7 +82,9 @@ export interface CaseAudit {
   eligible: boolean;
   /** Why not, when it is not eligible (descriptive; `isFullSolution` is what decides). */
   reasons: string[];
-  beats: { total: number; exhibits: number; steps: number; hasBrainstorm: boolean };
+  beats: { total: number; exhibits: number; steps: number; hasBrainstorm: boolean; stepsWithoutTopic?: number };
+  /** Steps that name an exhibit by number: the ones still planned as a part of their own, with why (issue #287). */
+  namedSteps?: NamedSteps;
   exhibits: { inWriteUp: number; read: number; shown: number; hidden: number };
   shown: ShownExhibit[];
   hidden: HiddenExhibit[];
@@ -148,6 +153,14 @@ export interface AuditSummary {
   interviewerDroppedWhole: number;
   interviewerCasesDropped: number;
   interviewerDropRules: Map<string, number>;
+  /** Over every write-up (issue #287): steps naming an exhibit by number that are still a part of their own, and why. */
+  namedStepParts: number;
+  namedStepCases: number;
+  namedStepReasons: Map<string, number>;
+  /** Steps read by place (the Nth shown exhibit) although an interviewer's table carries the number. */
+  namedStepsByPlaceHidden: number;
+  /** Parts talked through with no topic, over every write-up. */
+  stepsWithoutTopic: number;
   caps: Caps;
 }
 
@@ -156,6 +169,25 @@ export const FLAGS: AuditFlag[];
 export const BREACH: 'exhibit_not_whole';
 /** The flag `npm run audit:live` exits non-zero on for a prompt. */
 export const PROMPT_BREACH: 'prompt_names_the_book';
+/** The flag `npm run audit:live` exits non-zero on for a step that names an exhibit and is a part of its own (issue #287). */
+export const NAMED_STEP_BREACH: 'step_names_an_exhibit';
+
+/** A step that names an exhibit by number and is a part of its own: its place among the steps from 1, and why (null: no reason). */
+export interface NamedStepPart {
+  step: number;
+  reason: string | null;
+}
+
+export interface NamedSteps {
+  own: NamedStepPart[];
+  /** Steps read by place (the Nth shown exhibit) although an interviewer's table carries the number. */
+  byPlaceHidden: number;
+}
+
+/** The reasons a step naming an exhibit by number may be a part of its own. Anything else fails `npm run audit:live`. */
+export const OWN_PART_REASONS: { past: string; otherNumber: string; lettered: string };
+export function ownPartReason(named: string[], shownLabels: string[][], labelNumber: (label: string) => number): string | null;
+export function namedSteps(live: ReturnType<typeof readSolution>, plan: { beats: { kind: string; index: number; topic?: string }[] }, rules: Pick<AuditRules, 'isInterviewerSideExhibit' | 'exhibitLabels' | 'labelNumber'>): NamedSteps;
 export const CAP_LABEL: Record<keyof Caps, string>;
 export function lossKind(line: string): string;
 

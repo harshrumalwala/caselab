@@ -917,7 +917,8 @@ move whenever the file does, so the quoted words are the reliable part):
   words with an exhibit and are kept as parts of their own; some of those may be a second run at an exhibit, and a step whose title says
   nothing of what it is about ("Part 2", "Question 4") would be missed by both tests. A label that is a letter has to be separated from
   the noun, so that "the exhibits" is not read as naming an exhibit "s"; 66 steps name an exhibit the member is never handed and keep
-  their part.
+  their part. (Since issue #287, 2026-12-28, a number no shown exhibit's title carries is read by place, and over the 872 write-ups the
+  steps naming a number that are still parts of their own went from 63 to 16; see that entry.)
 - **The framework rule now reads the head of a title too (the PM's ruling on #128, after the first review).** `FRAMEWORK_STEP` is
   unchanged and `FRAMEWORK_HEAD` sits beside it: a title that *begins* with framework / structure / structuring / clarifying questions
   and then a connector is the framework stage's work and is not a part. 66 steps (51 distinct titles) are excluded this way. **The cost
@@ -950,7 +951,9 @@ move whenever the file does, so the quoted words are the reliable part):
   Business (Fuqua 2025-26), one of the two cases in the issue, is a case in point: its steps name "Exhibit #1 ... #2 ... #3" but its
   exhibits are titled by subject and carry no label, so nothing links the two lists and both its brainstorms still run after all six
   exhibits. They do both run now, in the book's order; their position did not move. The durable fix is the same field in
-  `private-data/` the #128 entry asks for.
+  `private-data/` the #128 entry asks for. (Since issue #287, 2026-12-28, a step naming "Exhibit #2" goes with the second exhibit the
+  member is shown when no title carries the number, so Swift Business now runs exhibit, brainstorm, exhibit, brainstorm, exhibit, and
+  its three named steps are no longer extra parts after them.)
 - **A brainstorm is matched by the word anywhere in the step's title.** "Framework and brainstorm: leveraged versus decentralized",
   "Calculate NPV of each career and brainstorm other considerations" and "Sample answers to brainstorm X" (about 25 of the 196) become
   brainstorm beats whose topic is the whole title, because `brainstormTopic` only takes a heading off the front. Those steps were
