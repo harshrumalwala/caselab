@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Feedback } from '../data/liveCase';
 import type { LiveCatalogCase } from '../data/liveCase';
-import { appendSpoken, bucketLine, caseSteps, COACH_PARTNER, formatClock, groupLanes, handInLine, liveCaseToInput, MAX_BOX_CHARS, searchCases, stageHeading, STEP_STATE_WORD } from './liveCase';
+import { appendSpoken, brainstormQuestion, bucketLine, caseSteps, COACH_PARTNER, formatClock, groupLanes, handInLine, liveCaseToInput, MAX_BOX_CHARS, searchCases, stageHeading, STEP_STATE_WORD } from './liveCase';
 
 const SKILLS = ['behavioral1', 'behavioral2', 'prompt', 'framework', 'quant', 'exhibits', 'brainstorm', 'recommendation'] as const;
 const blank = () => Object.fromEntries(SKILLS.map((k) => [k, { rating: null, feedback: '', evidence: '' }])) as Feedback['skills'];
@@ -286,5 +286,32 @@ describe('words added to a box by speaking', () => {
     const nearly = 'a'.repeat(MAX_BOX_CHARS - 5);
     expect(appendSpoken(nearly, 'spoken words')).toHaveLength(MAX_BOX_CHARS);
     expect(appendSpoken(nearly, 'spoken words').startsWith(nearly)).toBe(true);
+  });
+});
+
+describe('brainstormQuestion', () => {
+  type Msg = Parameters<typeof brainstormQuestion>[0]['messages'][number];
+  const msg = (stage: Msg['stage'], kind: Msg['kind'], text: string, from: Msg['from'] = 'coach'): Msg => ({ id: 1, at: 0, from, stage, kind, text });
+
+  it('is the question without the time to think, timed or not', () => {
+    expect(brainstormQuestion({ messages: [msg('brainstorm_think', 'notice', 'Brainstorm: ways to grow. You have 30 seconds to think before you write.')] })).toBe('Brainstorm: ways to grow');
+    expect(brainstormQuestion({ messages: [msg('brainstorm_think', 'notice', 'Brainstorm: ways to grow. Take a moment to think before you write, as long as you like.')] })).toBe('Brainstorm: ways to grow');
+    expect(brainstormQuestion({ messages: [msg('brainstorm_think', 'notice', 'Brainstorm: Who buys?. You have 30 seconds to think before you write.')] })).toBe('Brainstorm: Who buys?');
+  });
+
+  it('is the last brainstorm that opened, read from the thinking stage only', () => {
+    const messages = [
+      msg('brainstorm_think', 'notice', 'Brainstorm: ways to grow. You have 30 seconds to think before you write.'),
+      msg('brainstorm_write', 'notice', 'Write your ideas now. You have a minute and a half.'),
+      msg('brainstorm_think', 'notice', 'Brainstorm: risks. You have 30 seconds to think before you write.'),
+      msg('brainstorm_write', 'notice', 'Write your ideas now. You have a minute and a half.'),
+    ];
+    expect(brainstormQuestion({ messages })).toBe('Brainstorm: risks');
+  });
+
+  it('is nothing when no brainstorm has opened, when the line names no topic, or when the words are the member\'s', () => {
+    expect(brainstormQuestion({ messages: [] })).toBeNull();
+    expect(brainstormQuestion({ messages: [msg('brainstorm_think', 'notice', 'Brainstorm. You have 30 seconds to think before you write.')] })).toBeNull();
+    expect(brainstormQuestion({ messages: [msg('brainstorm_think', 'text', 'Brainstorm: mine', 'user')] })).toBeNull();
   });
 });
