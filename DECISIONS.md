@@ -359,6 +359,26 @@ only if this message shows they are still stuck", which is a real safeguard but 
 - **Nothing the member did not ask for and did not point at.** The owner's "didn't elude to" clause. A reply answers the message in
   front of it; it does not volunteer the next step, the next exhibit, or an observation the member has not reached. **Is** partly
   enforced (a reply never sees the next exhibit or the recommendation); the rest is prompt discipline and is a dry-run question.
+- **A member who drifts off the line is steered back after a couple of exchanges (issue #280, PM 2026-12-28).** The owner asked for a
+  nudge "rather than just cut it off". "Landed the point" is the model's existing `beat_complete` and "a step" is `progress`: the reply
+  already returns both, so no new score was added. Each part counts the messages that have not landed its point; a step forward does not
+  reset the count and a request for data does not add to it. After two free exchanges (`FREE_EXCHANGES`, the owner's "couple", not a
+  measurement) each further message climbs one place of the mode's ladder whatever it is scored, at the same places in every mode:
+  practice gives a process hint, a directional hint, the lead, then the move-on; an interview gives nothing, a process hint, a directional
+  hint, then the move-on, and still never leads; learning gives a process hint, a directional hint, then the lead again and again, and
+  never moves a learner on. The rung given is the higher of this and the old ladder's, so a stuck member is never helped later than
+  before. **Is**, from PR #283, live only after `live-case` is deployed.
+- **The behind-schedule skip is gone (issue #280).** A part past its share used to jump from the rung before the lead (the directional
+  hint, in an interview) straight to the move-on. Now its free exchanges are used up and each message climbs one rung, so the move-on
+  comes within four messages and no rung is skipped. The cost, measured by `npm run dryrun:live` and accepted by the PM: the slow
+  `circling` candidate (a half-answer every 100 seconds, never landing) reaches 3,755 parts per timed mode instead of 3,998, across 312
+  cases, because each stuck part takes one more message; the `passive` candidate reaches 944 instead of 847. Accepted because the
+  owner chose the nudge over the cut, a part the clock lets go is now said aloud and named to the feedback, and the obvious middle way
+  (lead and move on in the same reply) would point a member at the answer and take the part away before they could use it.
+- **One effect of "the higher of the two", accepted (PM, on PR #283).** `asked` still counts a half-answer, so once the steering is due
+  an interview member who half-answers between steps gets the process hint one message earlier than one who writes clean steps. A
+  half-answer is further off the line than a step, a process hint redirects rather than rescues, and nobody is moved on sooner than
+  before #280. If a pilot shows interview hints arriving too early, the change is to leave `asked` out of the rung once steering is due.
 
 ### 2. The line between data and the answer (this is how #83 is reconciled with "never make it easy")
 
@@ -400,8 +420,18 @@ The bar is the owner's: a member never loses a case half way. Measured, not asse
 - The clock is sized from how much the case holds, not from a constant. **Is** true as of #82: 4 minutes to settle plus 4 a beat,
   floored at 8, capped at 25, inside a case of that plus a fixed 15.
 - An interview does not stop. Pause and end-early stay refused in interview mode. **Is** true.
-- Running a little over on a beat while the member is making progress is realistic and stays. Running over while stuck is not: that is
-  what `advance` is for.
+- Running a little over on a beat while the member is making progress is realistic, and since issue #280 it is bounded: two free
+  exchanges that do not land the point, then one rung a message, so at most six messages that are not requests for data on a part in
+  practice and in an interview, and at most four once the part is past its share. Running over while stuck is still what `advance` is
+  for. (Until 2026-12-28 this bullet said running over while making progress "stays", unbounded; the owner's case of that day showed one
+  exhibit taking 13 messages and the part after the brainstorm never being shown.)
+- A part the book puts after a mid-case brainstorm is let go only when no more than 30 seconds (`MIN_BEAT_MS`) are left before the
+  closing stages; the discussion's own planned time being used up is no longer a reason. **Is**, from PR #283. Once brought out, it
+  **should** keep its share of the time before the clock can end it: on #283 as first built it was ended 60 seconds after it came out
+  unless the member had already written a step, and an exhibit shown and taken away before the member wrote a word is the owner's
+  complaint in another form (PM ruling on #283, sent back to the developer before merge). A part the clock truly leaves no room for
+  is said to be skipped, by count and nothing else, as the recommendation opens, and the feedback is told it was never reached. **Is**,
+  from PR #283.
 
 ### 5. The metrics a dry run reports (per case, and summed)
 

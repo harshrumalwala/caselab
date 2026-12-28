@@ -6,7 +6,7 @@ import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { brainstormQuestion, bucketLine, formatClock, handInLine, isThinking } from '../../domain/liveCase';
 import { BucketSays } from './BucketSays';
-import { ChatInput, ClockBar, ExhibitView, Scratchpad, Thread, WriteBox } from './liveParts';
+import { ChatInput, ClockBar, ExhibitView, Scratchpad, Thread, ThreadLines, WriteBox } from './liveParts';
 import type { LiveSession } from './useLiveSession';
 
 const THINK_TEXT: Record<string, { title: string; body: string }> = {
@@ -60,6 +60,25 @@ function WorkSoFar({ view }: { view: LiveView }) {
             <p className="mt-1 whitespace-pre-wrap text-ink">{brainstorm.text}</p>
           </section>
         )}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * The case prompt and the clarifying questions with Bucket's answers, to look back at once the prompt stage is over (issue #281). It is
+ * the prompt stage's own messages and nothing else, read-only, and opening it is the member's alone: nothing is sent and the clock does
+ * not notice. Whether it is open is kept by the running case, so it stays open as one stage's block gives way to the next.
+ */
+function TheCase({ view, open, onOpen }: { view: LiveView; open: boolean; onOpen: (open: boolean) => void }) {
+  const said = view.messages.filter((m) => m.stage === 'prompt');
+  if (said.length === 0) return null;
+  const asked = said.some((m) => m.from === 'user');
+  return (
+    <details open={open} onToggle={(e) => onOpen(e.currentTarget.open)} className="rounded-2xl border border-line bg-surface p-4">
+      <summary className="cursor-pointer text-sm font-semibold text-ink">{asked ? 'The case and your questions' : 'The case'}</summary>
+      <div className="mt-3 space-y-3">
+        <ThreadLines messages={said} />
       </div>
     </details>
   );
@@ -152,6 +171,7 @@ export function LiveSessionScreen({ s, view, speech = deviceSpeech() }: { s: Liv
 
 function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; speech?: SpeechApi | null }) {
   const { now, busy, pending } = s;
+  const [caseOpen, setCaseOpen] = useState(false);
   const stageLeft = view.stageEndsAt - now;
   const key = `${view.stage}-${view.frameworkPhase}`;
   // What is on the table right now. Some parts of a case are an exhibit; the rest are talked through, and then the exhibits already
@@ -191,6 +211,10 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
   const handIn = thinking ? handInLine(view) : null;
   const says = <BucketSays mood={bucket.mood}>{talkedThrough ? DISCUSSION_LINE : handIn ? `${handIn} ${bucket.text}` : bucket.text}</BucketSays>;
 
+  // Every stage after the prompt can open the prompt and the clarifying answers again. On the exhibit discussion it sits in the
+  // conversation's column under Bucket's line, clear of the exhibit's sticky panel.
+  const lookBack = view.stage !== 'prompt' && view.stage !== 'done' ? <TheCase view={view} open={caseOpen} onOpen={setCaseOpen} /> : null;
+
   const warning = untimed
     ? null
     : view.stage === 'prompt' && stageLeft <= 20_000
@@ -216,6 +240,7 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
           {s.error}
         </p>
       )}
+      {view.stage !== 'exhibits' && lookBack}
 
       {view.stage === 'prompt' && (
         <div key={key} className="space-y-4">
@@ -330,6 +355,7 @@ function RunningCase({ s, view, speech }: { s: LiveSession; view: LiveView; spee
           )}
           <div className="space-y-4">
             {says}
+            {lookBack}
             <Thread messages={thread.filter((m) => m.stage === 'exhibits')} pending={pending} typing={busy && Boolean(pending)} />
             <ChatInput
               draftKey="exhibit"

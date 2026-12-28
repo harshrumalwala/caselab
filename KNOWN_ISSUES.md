@@ -649,6 +649,75 @@ move whenever the file does, so the quoted words are the reliable part):
   they were `member_moved`, and in learning mode nothing changes at all. A member who neither circles nor presses anything is not in the
   harness, because the harness has no such candidate.
 
+## Steering a member back, and the part after a mid-case brainstorm (issue #280, 2026-12-28)
+
+- **Unverified against a real model**, like every change under `supabase/functions/**`, and this one turns on two judgements only a real
+  model makes: `beat_complete` (the point landed) and the score. The unit tests replay the owner's session shape through the real
+  `handleLive` in all three modes; `npm run dryrun:live` scripts both judgements. **It needs `npx supabase functions deploy live-case`
+  to reach anybody**, and a session already running keeps its state: a part opened before the deploy has no `unlanded` count, so its
+  member starts the two free exchanges again on their next message. Nothing migrates (the count lives in `live_case_sessions.state`,
+  a `jsonb` object, beside `asked` and `partials`).
+- **Everything now rests on `beat_complete` more than it did.** It was already the only way a part ended early; it is now also the only
+  thing that stops the steering. A model that rarely sets it steers every member from their third message on every part, the member who
+  is getting there as well (a step forward costs nothing on `asked`, but it does not stop this count); a model that sets it freely ends
+  parts early, as #130's entry already says. Nothing deterministic checks the flag. `FREE_EXCHANGES = 2` is the owner's number ("after
+  couple of points of discussion"), not a measurement.
+- **The rung is the higher of the old ladder's and the steering's, and that has one effect worth knowing.** `asked` still counts a
+  half-answer or an unclear message (only a clear step resets it), and before #280 the rung it raised was given only to a member who was
+  getting nowhere on the message being answered. Once the steering is due it is given whatever the message shows. So a member who
+  alternates real steps and half-answers in an interview gets a process hint on their third message where one who wrote three real
+  steps gets nothing (the test "leaves a half-answer between two real steps exactly where it was" pins the sequence). It never moves
+  anyone on sooner than the steering alone would, and it is what the issue's "the higher of today's rung and this one" says; taking
+  `asked` out of the rung once steering is due would be the alternative, and it is a product call.
+- **Past its share, "every message climbs one rung" needs a second count.** `lateUnlanded` counts the messages sent after the part passed
+  its share; the steering rung is then `max(unlanded - 2, lateUnlanded)`. It is set in `userSays` and read by `nudgeLevel`, which
+  `converse` calls a moment earlier with its own `deps.now()`, so a message sent in the same millisecond the share runs out could be
+  counted late without having been answered as late. The effect is one rung, once, and nobody can time a message that finely.
+- **A part brought out in the flexible time keeps its share before the clock can end it (the PM's review of PR #283).** As first
+  built, the part after a mid-case brainstorm came out with the discussion's planned time already used up, so its stage ended
+  `PROGRESS_WINDOW_MS` (60 s) after it came out unless a message scored `progress` or `partial` had arrived: in the owner's case
+  Exhibit 3 would have been shown and taken away before a first message, and since it had a record it was neither announced as skipped
+  nor reported as not reached. `stageEndsAt` now holds a part revealed at or after the discussion's planned end open until at least
+  `revealedAt + budgetMs`, still never past the discussion's latest end; parts revealed in the planned time are unchanged. This applies
+  to every part brought out in the flexible time, not only the one after a brainstorm (a part brought out by `nextBeat` after the
+  planned end in the first sitting gets the same floor), which is the rule as the PM wrote it.
+- **One consequence needed a change to `settle`, and it is a change to what `time_limit` means.** A member who writes nothing on that
+  part now holds the discussion to its latest end, which leaves the recommendation exactly its planned 2:00 ending exactly on the case
+  limit. `settle` sent a stage whose end equals the limit down the limit branch, so those cases ended `time_limit` although the
+  recommendation had all of its time (the dry run showed it on the `passive` candidate). Now a stage whose *whole planned time* ends
+  exactly on the limit ends on its own clock and the case ends `completed`; a stage held past its plan (the writer's grace) or cut short
+  by the limit still ends `time_limit`. The draft is captured either way. The narrow case #188's entry describes ("the slack is gone to
+  the last second") now ends `completed` rather than `time_limit` for that reason.
+- **What the floor did in the dry run** (rerun after it, same 847 write-ups): still 0 failed the bar and 0 ran out of time, and parts
+  reached are exactly as after the first build (118,098; `passive` 944 and `circling` 3,755 in each timed mode). What moved is how the
+  parts brought out late end: 290 that the coach moved on now end on the clock (`coach_moved` 30,016 → 29,726, `timed_out` 2,598 →
+  2,888; all of it in the `circling` and `passive` runs, and the reason was not traced run by run), and `passive` now runs to the end of the
+  case (2,400 s of 2,400 s where it was 2,250 s) and still ends `completed`, which is the `settle` change above. Without that change
+  those runs would have ended `time_limit`.
+- **The skip line is read out by position, like the hand-in thanks.** It is the first coach `text` message of `recommend_think`, which
+  is what `handInLine` reads for a thinking stage's card (issue #195's entry explains why it has to be said there). It joins the thanks
+  when there is one, so the card reads "Thanks, I have your ideas. We are out of time for one part of the case, so we will skip it."
+  A part let go *before* a brainstorm (the clock took the discussion with parts still to come in front of it) is counted in the same
+  line at the recommendation, not when it was let go, so in that case the line comes after the brainstorm and after any part that was
+  shown in between. Saying it the moment the discussion ends would put it in a stage whose screen does not show it.
+- **What the dry run measured, and the one number that went the wrong way.** `npm run dryrun:live` before and after, on the same 847
+  write-ups (27,951 runs): 0 failed the bar both times, 2,541 open by design both times, 0 ran out of time, 0 replies the clock asked
+  for. Two candidates moved and nine did not. **`passive`** (writes nothing) now reaches the part after a mid-case brainstorm: parts
+  reached 847 → 944 in each timed mode, in 95 cases. That is criterion 9. **`circling`** (a half-answer every 100 seconds, never landing)
+  reaches *fewer* parts: 3,998 → 3,755 in each timed mode, across 312 cases, with hints given rising from 0 or 1 a run to 7-11. That
+  is the skip's removal (criterion 3). At 100 seconds a message most of its parts were past their share by the third message, and the
+  skip moved it on there; now it gets the lead in practice, or the directional hint in an interview, first. Each stuck part costs one
+  more message, and the parts at the end of the case run out of time. So "no rung is skipped" and "the case reaches every part" pull
+  against each other for a slow member who never gets there. The owner chose the nudge, and the PM may want to look at the number.
+  Overall: parts reached 118,390 → 118,098; `timed_out` 2,098 → 2,598; hints 152,672 → 156,132. **No dry-run candidate writes the
+  issue's own shape** (real steps forward, scored `progress`, that never land the point). `plausible` writes content-free messages,
+  which `assessmentOf` turns into `unclear`. So the steering itself is measured only by the unit tests' replays. A candidate for it
+  would be a small addition to `CANDIDATES` in `scripts/liveCaseDryRun.mjs`.
+- **The debrief's entry is the engine's.** `notReachedEntry` puts "Exhibit 3 (not reached)" (an exhibit by the number the screen gave
+  it, a step by its topic or its place) first in `unfinished`, and the feedback request tells the model not to list it again. A model
+  that lists it anyway produces a near-duplicate line under Left unfinished; nothing de-duplicates it. The same entry appears for a case
+  ended early, where the parts after the end were never reached either, and goes into the logged case's notes ("Not finished: ...").
+
 ## The timer-driven hint is gone, and the 30-minute hard stop is not (issue #188, 2026-11-18)
 
 - **What went.** The whole timer-driven hint path, which no client could reach: `nextNudgeAt` (it returned null unconditionally), its
@@ -701,7 +770,8 @@ move whenever the file does, so the quoted words are the reliable part):
   deadline keeps it open. Second, **the member has to still be writing the recommendation when its 90 seconds run out**, because the
   writing grace is what pushes that stage's deadline the last few seconds onto `hardEnd` (it is capped there), and because a member who
   hands in finishes the case `completed` instead. (If the slack is gone to the last second the writing window already ends on
-  `hardEnd` and the typing does not matter, but that is the narrower case.) `src/data/liveCase.test.ts` has had a unit test of exactly that session since before
+  `hardEnd` and the typing does not matter, but that is the narrower case. Since 2026-12-28, issue #280, that narrower case ends
+  `completed`: a stage whose whole planned time ends exactly on the limit is no longer sent down the limit branch.) `src/data/liveCase.test.ts` has had a unit test of exactly that session since before
   this issue ("enforces the 30-minute limit when the clock is the thing that runs out"): progress at 26:40 holds the discussion open,
   the recommendation starts at 28:10, and a draft saved at 29:35 carries its deadline to 30:00. So the branch is covered by the suite
   even though no dry-run candidate produces it.
@@ -911,7 +981,9 @@ move whenever the file does, so the quoted words are the reliable part):
   - the view says how many parts of the plan the case has reached, not **which** ones. When the clock ends the discussion early the
     parts it did not reach are let go and the case goes to the brainstorm and then to the recommendation, so during that brainstorm
     the discussion is drawn as open although the case will not come back to it. The careful reading (open, not finished) was chosen
-    over guessing; the pill is filled in as soon as the recommendation starts. The same happens in a session whose plan has no
+    over guessing; the pill is filled in as soon as the recommendation starts. (Since issue #280, 2026-12-28, the case does come back
+    to the discussion after that brainstorm whenever a part follows it and more than 30 seconds are left before the closing stages, so
+    the open pill is right whenever that happens; it is still wrong when only parts before the brainstorm were let go.) The same happens in a session whose plan has no
     brainstorm beat of its own (a write-up whose brainstorm is only a table of ideas, or a case saved before #148), because entering
     the brainstorm pushes no `BeatRecord` there.
   - a case with two brainstorms still fills the Brainstorm pill in after the first one is handed in, which is #152's decision and

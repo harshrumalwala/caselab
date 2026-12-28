@@ -491,6 +491,14 @@ export interface BeatRecord {
   asked?: number;
   /** Messages in a row scored 'partial' on this exhibit, since the last clear step forward, not counting the ones that asked for data. What tells nearly-there from circling (issue #184). (Missing in sessions saved before this was kept: counts as none.) */
   partials?: number;
+  /**
+   * Messages the member has sent on this part without landing its point (`beat_complete`), not counting the ones that asked for data
+   * (issue #280). Unlike `asked`, a step forward does not set it back: only landing the point ends the part, and a new part starts its
+   * own count. What steers a member back after a couple of exchanges. (Missing in sessions saved before this was kept: counts as none.)
+   */
+  unlanded?: number;
+  /** Of those, the ones sent once the part had run past its share of time (`behindSchedule`). (Missing: counts as none.) */
+  lateUnlanded?: number;
   outcome: BeatOutcome;
 }
 
@@ -678,11 +686,15 @@ function closingNeeded(s: SessionState): number {
 }
 
 /**
- * What is left of the discussion at `at`: its own planned time, less what it has already used, and never the time the closing stages
- * need. A learning case has no clock, so there is always more.
+ * What the case has left at `at` before the closing stages: the time the discussion could still use, flexible time and all. A learning
+ * case has no clock, so there is always more.
+ *
+ * **The discussion's own planned time is not part of it** (issue #280). It used to be: once the planned time was used up, a part the book
+ * puts after a mid-case brainstorm was let go however much of the case was left, and the case went from the ideas straight to the
+ * recommendation with minutes unspent. What is held back for the closing stages (`closingNeeded`) is untouched, and so is the length of
+ * the case: the part only uses time the case already had.
  */
-const exhibitLeft = (s: SessionState, at: number): number =>
-  isUntimed(s) ? Number.POSITIVE_INFINITY : Math.min(exhibitPlanned(s) - exhibitSpent(s), hardEnd(s) - closingNeeded(s) - at);
+const timeBeforeClosing = (s: SessionState, at: number): number => (isUntimed(s) ? Number.POSITIVE_INFINITY : hardEnd(s) - closingNeeded(s) - at);
 
 /** Less than this left is not worth picking the discussion up again for: it is the least a beat is ever given. */
 const MIN_BEAT_MS = 30 * SECOND;
@@ -726,7 +738,12 @@ export function stageEndsAt(s: SessionState): number {
   const d = deadlines(s, s.stage, s.stageStartedAt);
   if (s.stage === 'exhibits') {
     const b = openBeat(s);
-    return b ? clamp(b.lastProgressAt + PROGRESS_WINDOW_MS, d.soft, d.hard) : d.soft;
+    if (!b) return d.soft;
+    // A part brought out at or after the discussion's planned end (the part after a mid-case brainstorm, say) has nothing of the plan
+    // left to run on, so the progress window alone would take it away a minute after it came out, before a first message (issue #280,
+    // the PM's review of PR #283). It is given its own share instead, and never past the discussion's latest end.
+    const floor = b.revealedAt >= d.soft ? Math.min(b.revealedAt + b.budgetMs, d.hard) : d.soft;
+    return clamp(b.lastProgressAt + PROGRESS_WINDOW_MS, floor, d.hard);
   }
   const key = writingKey(s);
   if (key && d.hard > d.soft && (s.drafts[key] ?? '').trim() && s.lastDraftAt > d.soft - DRAFT_ACTIVE_MS) return d.hard;
@@ -773,6 +790,22 @@ const LEARNING_LINES: Partial<typeof LINES> = {
 
 const line = <K extends keyof typeof LINES>(s: SessionState, key: K): (typeof LINES)[K] => ((isUntimed(s) ? LEARNING_LINES[key] : undefined) ?? LINES[key]) as (typeof LINES)[K];
 
+/**
+ * The parts of the plan the case never reached: every exhibit or step with no record of its own, as places in `plan.beats`. A brainstorm
+ * is not one of them (it is asked in its own stages, and its time is held for it). Once the recommendation has started these are the
+ * parts that were skipped; before that, they are the parts still to come.
+ */
+export const partsNotReached = (s: Pick<SessionState, 'plan' | 'beats'>): number[] =>
+  s.plan.beats.flatMap((b, i) => (b.kind === 'brainstorm' || s.beats.some((r) => r.index === i) ? [] : [i]));
+
+const COUNT_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+/**
+ * What Bucket says as the recommendation opens when the clock left no room for a part (issue #280): how many, and nothing about what
+ * they hold. A fixed engine line rather than the model's, so it can name nothing of a part the member never saw.
+ */
+export const skippedLine = (n: number): string =>
+  n === 1 ? 'We are out of time for one part of the case, so we will skip it.' : `We are out of time for ${COUNT_WORDS[n] ?? n} parts of the case, so we will skip them.`;
+
 function logEnd(s: SessionState, at: number, by: StageLogEntry['endedBy']): void {
   const last = s.stageLog[s.stageLog.length - 1];
   if (last && last.endedAt === null) {
@@ -810,7 +843,7 @@ function openBrainstorm(s: SessionState, at: number): string {
   // parts it did not reach are let go and the brainstorm after them is still run, because the closing time was kept for it.
   const index = s.plan.beats.findIndex((b, i) => i >= from && b.kind === 'brainstorm');
   if (index < 0) return s.plan.brainstormTopic;
-  s.beats.push({ index, revealedAt: at, lastProgressAt: at, lastUserAt: at, lastNudgeAt: 0, budgetMs: BRAINSTORM_MS, hints: 0, userMessages: 0, asked: 0, partials: 0, outcome: 'open' });
+  s.beats.push({ index, revealedAt: at, lastProgressAt: at, lastUserAt: at, lastNudgeAt: 0, budgetMs: BRAINSTORM_MS, hints: 0, userMessages: 0, asked: 0, partials: 0, unlanded: 0, lateUnlanded: 0, outcome: 'open' });
   return s.plan.beats[index].topic ?? s.plan.brainstormTopic;
 }
 
@@ -827,8 +860,9 @@ function captureTimedOut(s: SessionState, at: number): void {
 /**
  * Where the case goes when a stage ends. The opening and the closing are the same for every case; in between, the plan decides. A
  * brainstorm the book puts in the middle has two stages of its own, so the discussion stops for it and is picked up again after it,
- * as long as a part of it is left and there is time worth spending on it. When the clock ends the discussion, the parts still in the
- * plan are let go — but a brainstorm never is: the closing time was reserved for it.
+ * as long as a part of it is left and the case has time worth spending on it before the closing stages (issue #280: whether the
+ * discussion's own planned time is used up does not decide it). When the clock ends the discussion, the parts still in the plan are let
+ * go — but a brainstorm never is: the closing time was reserved for it.
  */
 function nextStage(s: SessionState, from: Stage, at: number): Stage {
   if (from === 'prompt') return 'framework_think';
@@ -839,7 +873,7 @@ function nextStage(s: SessionState, from: Stage, at: number): Stage {
   // From the framework, the discussion, or a brainstorm that has just been handed in.
   const upcoming = s.plan.beats[beatPointer(s)];
   if (upcoming?.kind === 'brainstorm') return 'brainstorm_think';
-  if (upcoming && from !== 'exhibits' && exhibitLeft(s, at) > MIN_BEAT_MS) return 'exhibits';
+  if (upcoming && from !== 'exhibits' && timeBeforeClosing(s, at) > MIN_BEAT_MS) return 'exhibits';
   return brainstormsLeft(s) > 0 ? 'brainstorm_think' : 'recommend_think';
 }
 
@@ -878,7 +912,12 @@ function endStage(s: SessionState, at: number, by: StageLogEntry['endedBy'], han
     finish(s, at, 'completed');
     // The case is over, so there is no next stage to carry it: the thanks belongs to the end of the case, in front of the debrief.
     if (handIn) say(s, at, handIn, 'text');
-  } else startStage(s, next, at, handIn);
+    return;
+  }
+  // A part the clock left no room for is never dropped in silence (issue #280). The recommendation is the last place it can be said,
+  // and it is said as the first thing in that stage, beside any thanks, because a thinking stage shows the member only that line.
+  const skipped = next === 'recommend_think' ? partsNotReached(s).length : 0;
+  startStage(s, next, at, skipped > 0 ? [handIn, skippedLine(skipped)].filter(Boolean).join(' ') : handIn);
 }
 
 /**
@@ -895,8 +934,13 @@ export function settle(input: SessionState, now: number): SessionState {
   while (s.stage !== 'done' && guard++ < stages) {
     const limit = hardEnd(s);
     const end = stageEndsAt(s);
-    // A stage that ended on its own clock before the 30 minutes is not a timeout, even if the member was away past it.
-    if (end < limit && now >= end) {
+    // A stage that ended on its own clock before the 30 minutes is not a timeout, even if the member was away past it. Nor is one whose
+    // whole planned time ends exactly on the limit: it got all of its time, and the case finished as planned. A stage held past its
+    // plan (a writer's grace) or cut short by the limit is still the clock running out (issue #280: a part brought out in the flexible
+    // time can now hold the discussion to its latest end, which leaves the recommendation exactly its planned time and no more).
+    const plannedToTheLimit = s.stage !== 'exhibits' && end === limit && s.stageStartedAt + PLANNED_MS[s.stage] === limit;
+    const onItsOwnClock = end < limit || plannedToTheLimit;
+    if (onItsOwnClock && now >= end) {
       endStage(s, end, 'timer');
       continue;
     }
@@ -1071,6 +1115,9 @@ export function userSays(settled: SessionState, text: string, now: number, voice
     if (b) {
       b.userMessages += 1;
       b.asked = (b.asked ?? 0) + 1;
+      // Every message on a part counts until the point lands, which closes the part (issue #280). A step forward does not reset it.
+      b.unlanded = (b.unlanded ?? 0) + 1;
+      if (!isUntimed(s) && behindSchedule(b, now)) b.lateUnlanded = (b.lateUnlanded ?? 0) + 1;
       b.lastUserAt = now;
     }
   }
@@ -1132,9 +1179,10 @@ export function saveScratchpad(settled: SessionState, text: string): SessionStat
  * **What it has left runs to `d.hard`, the discussion's latest end, not to `d.soft`, the end the plan drew** (issue #164). The flexible
  * time is the discussion's own: a case keeps talking past its planned end while the member is getting somewhere, so a beat brought out
  * in that time has real time of its own. Measured against the planned end it had none — the numerator was already spent, every such beat
- * got `MIN_BEAT_MS`, and the one thing a budget decides, the skip in `nudgeLevel`, fired 30 seconds in and took away the rung that says
- * where to look. The budget is only ever what `behindSchedule` measures a beat against: it moves no stage end and no deadline, so the
- * case is exactly as long as it was, and the skip still fires on a beat that has really run past its share.
+ * got `MIN_BEAT_MS`, and the one thing a budget decided then, a skip in `nudgeLevel`, fired 30 seconds in and took away the rung that
+ * says where to look. The budget is only ever what `behindSchedule` measures a beat against: it moves no stage end and no deadline, so
+ * the case is exactly as long as it was. Since issue #280 there is no skip: past its share a beat is steered one rung a message
+ * (`steeringRung`).
  */
 function beatBudget(s: SessionState, at: number): number {
   const d = deadlines(s, 'exhibits', s.stageStartedAt);
@@ -1162,7 +1210,7 @@ function revealBeat(s: SessionState, at: number, afterHandIn = false): boolean {
   const first = !s.beats.some((b) => s.plan.beats[b.index]?.kind !== 'brainstorm');
   // "Thanks, I have your ideas." has just been said, so the part opens with its own subject: "Good." on top of the thanks is two greetings in a row.
   const good = afterHandIn ? '' : 'Good. ';
-  s.beats.push({ index, revealedAt: at, lastProgressAt: at, lastUserAt: at, lastNudgeAt: 0, budgetMs: beatBudget(s, at), hints: 0, userMessages: 0, asked: 0, partials: 0, outcome: 'open' });
+  s.beats.push({ index, revealedAt: at, lastProgressAt: at, lastUserAt: at, lastNudgeAt: 0, budgetMs: beatBudget(s, at), hints: 0, userMessages: 0, asked: 0, partials: 0, unlanded: 0, lateUnlanded: 0, outcome: 'open' });
   const topic = beat.kind === 'step' ? (beat.topic ?? '') : '';
   const text =
     beat.kind === 'exhibit'
@@ -1478,12 +1526,58 @@ export function recordDataRequest(settled: SessionState): SessionState {
   if (b) {
     b.asked = Math.max(0, (b.asked ?? 0) - 1);
     b.partials = Math.max(0, (b.partials ?? 0) - 1); // and it costs no part of the run that says they are circling (issue #184)
+    // Nor any part of the count that steers them back (issue #280). The message being taken back is the last one, sent at `lastUserAt`.
+    b.unlanded = Math.max(0, (b.unlanded ?? 0) - 1);
+    if (!isUntimed(s) && behindSchedule(b, b.lastUserAt)) b.lateUnlanded = Math.max(0, (b.lateUnlanded ?? 0) - 1);
   }
   return bump(s);
 }
 
 /** The beat has had longer than it was worth. What it was worth is `beatBudget`: its share of the time the discussion really has. */
 const behindSchedule = (b: BeatRecord, at: number): boolean => at > b.revealedAt + b.budgetMs;
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Steering a member back to the point (issue #280)
+// ---------------------------------------------------------------------------------------------------------------------------
+// The ladder above is entered through `asked`, which a step forward sets back to zero, and through being stuck. A member who keeps
+// making small, plausible steps that are not the part's point is neither: every message is scored 'progress', so no rung fired, and the
+// part ran on until the discussion's time did, taking the later parts of the case with it. An interviewer would have steered them back
+// after a couple of exchanges. `unlanded` is the memory for that: messages on the part that have not landed its point, which a step
+// forward does not wipe.
+
+/** How many messages on a part go by without landing its point before Bucket starts steering the member back to it. */
+export const FREE_EXCHANGES = 2;
+
+/**
+ * Where on its mode's ladder the steering puts the member's next message on the part in front of them, or -1 while it does not apply.
+ * After `FREE_EXCHANGES` messages that have not landed the point, the next one is at the ladder's first place, and each one after it a
+ * place higher. Once the part has run past its share of time (a timed mode only), the free exchanges are used up: every message sent
+ * since is a place higher, whatever came before, so a part reaches the move-on within as many messages as its ladder has places. It
+ * climbs one place a message and never jumps.
+ *
+ * Like every rung, it is the answer to a message: the member's next one is what it is read for, never the clock on its own.
+ */
+export function steeringRung(s: SessionState, now: number): number {
+  const b = openBeat(s);
+  if (!b || s.stage !== 'exhibits') return -1;
+  const off = b.unlanded ?? 0;
+  const byCount = off >= FREE_EXCHANGES ? off - FREE_EXCHANGES : -1;
+  if (isUntimed(s) || !behindSchedule(b, now)) return byCount;
+  return Math.max(byCount, b.lateUnlanded ?? 0);
+}
+
+/** The member's next message on the open part is one Bucket steers back, whatever it is scored. */
+export const steered = (s: SessionState, now: number): boolean => steeringRung(s, now) >= 0;
+
+/**
+ * Whether a reply acts on the rung it was asked at: a hint is given as a hint, and the move-on moves the case on. It does when the
+ * member is getting nowhere (`gettingNowhere`), or when the steering is due (`steered`), however the message was scored — that second
+ * half is the whole of issue #280. `applyTurn` (which acts) and `parseTurn` (which holds a move-on reply to the move-on rule) both ask
+ * this, so the words the member reads and what the engine does cannot disagree.
+ */
+export function actsOnRung(assessment: Assessment, run: number, steer: boolean): boolean {
+  return steer || gettingNowhere(assessment, run);
+}
 
 /**
  * The help ladder, one row per mode: what the member's first, second, third ... message on an exhibit that is going nowhere is answered
@@ -1503,9 +1597,11 @@ const LADDER: Record<LiveMode, readonly NudgeLevel[]> = {
 
 /**
  * What help to give on the exhibit on the table. The member drives: nothing is said unless they write something.
- *  - 'message': they have written to Bucket. If it shows they are stuck, they climb their mode's rung of the ladder above; in a timed mode
- *    the last rung before moving on is skipped once the exhibit has already taken longer than it is worth, and after the top of the ladder
- *    the case moves on to the next exhibit.
+ *  - 'message': they have written to Bucket. If it shows they are stuck, they climb their mode's rung of the ladder above; after a couple
+ *    of messages that have not landed the part's point they climb it whatever the score (`steeringRung`, issue #280), and sooner once the
+ *    part has run past its share of time; after the top of the ladder the case moves on to the next exhibit. No rung is skipped: the
+ *    rule that jumped to the move-on once a part was behind schedule went with issue #280, because the owner asked for the nudge before
+ *    the move-on.
  *  - 'timer': they have said nothing. The clock never speaks up on its own: how much they cover in the time is up to them, and when the
  *    exhibit time is used up the case moves on to the next part. This is where "Help is never unprompted" (DECISIONS.md, section 1,
  *    "The interview rubric") is held in code, and since issue #188 it is the whole of it: there is no longer an action a client can
@@ -1515,13 +1611,11 @@ const LADDER: Record<LiveMode, readonly NudgeLevel[]> = {
 export function nudgeLevel(s: SessionState, now: number, via: 'message' | 'timer' = 'message'): NudgeLevel {
   const b = openBeat(s);
   if (!b || s.stage !== 'exhibits' || via === 'timer') return 'none';
-  // How far up the ladder this message is: by the hints already given, or by how many messages have gone by without getting anywhere
-  // (the one being answered now is not counted yet, so the third message gets the third step).
-  const rung = Math.max(b.hints, b.asked ?? 0);
+  // How far up the ladder this message is: by the hints already given, by how many messages have gone by without getting anywhere (the
+  // one being answered now is not counted yet, so the third message gets the third step), or by the steering, whichever is highest, so
+  // a member who is stuck is never helped later than before.
+  const rung = Math.max(b.hints, b.asked ?? 0, steeringRung(s, now));
   const ladder = LADDER[s.mode ?? 'practice'] ?? LADDER.practice;
-  // The exhibit has already run past the time it is worth: the last rung of help before moving on is skipped. A mode whose ladder never
-  // moves the member on (learning, which has no clock at all) has no such thing.
-  if (ladder[ladder.length - 1] === 'advance' && rung >= ladder.length - 2 && behindSchedule(b, now)) return 'advance';
   return ladder[Math.min(rung, ladder.length - 1)];
 }
 

@@ -339,7 +339,7 @@ export const CANDIDATE_SPECS = {
   circling: {
     what: 'takes a long time over half-answers, which the model scores partial: the clock keeps moving and the help ladder does not reset',
     acts: true,
-    /** Slow on purpose: a part that has had longer than it is worth is the one place `nudgeLevel` skips a rung of help. */
+    /** Slow on purpose: a part that has had longer than it is worth is where the steering of issue #280 uses up the free exchanges. */
     thinkMs: 100 * SECOND,
     clarifyQuestions: 2,
     directionClear: true,
