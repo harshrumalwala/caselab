@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { LiveView, PublicExhibit } from '../../data/liveCase';
 import { fakeSpeech, type FakeSpeech } from '../../test/fakeSpeech';
-import { ChatInput, ClockBar, ExhibitView, SPOKEN_SAVE_MS, WriteBox } from './liveParts';
+import { ChatInput, ClockBar, ExhibitView, WORKING_SAVE_MS, WriteBox } from './liveParts';
 import { DICTATION_COPY, SILENCE_MS, TAIL_WAIT_MS } from './useDictation';
 
 const exhibit = (over: Partial<PublicExhibit> = {}): PublicExhibit => ({
@@ -913,9 +913,9 @@ describe.each<BoxKind>(['chat', 'write'])('a spoken answer in a live case box (%
         await advance(500);
         expect(typing()).toHaveValue('Profit first.'); // what is being heard is never in the box
       }
-      // saved at least every SPOKEN_SAVE_MS, not once a second: about three saves in ten seconds
-      expect(b.drafted.length).toBeGreaterThanOrEqual(Math.floor(10_000 / SPOKEN_SAVE_MS));
-      expect(b.drafted.length).toBeLessThanOrEqual(Math.ceil(10_000 / SPOKEN_SAVE_MS));
+      // saved at least every WORKING_SAVE_MS, not once a second: about three saves in ten seconds
+      expect(b.drafted.length).toBeGreaterThanOrEqual(Math.floor(10_000 / WORKING_SAVE_MS));
+      expect(b.drafted.length).toBeLessThanOrEqual(Math.ceil(10_000 / WORKING_SAVE_MS));
       for (const [key, text, voice] of b.drafted) {
         expect(key).toBe(b.key);
         expect(text.startsWith('Profit first. so I would')).toBe(true);
@@ -925,14 +925,14 @@ describe.each<BoxKind>(['chat', 'write'])('a spoken answer in a live case box (%
       fireEvent.change(typing(), { target: { value: 'Profit first. Then cost.' } });
       act(() => b.speech.hear('and the market'));
       expect(typing()).toHaveValue('Profit first. Then cost.');
-      await advance(SPOKEN_SAVE_MS);
+      await advance(WORKING_SAVE_MS);
       expect(b.drafted.at(-1)).toEqual([b.key, 'Profit first. Then cost. and the market', true]);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('saves nothing extra, and sends nothing new, for a member who never presses the microphone', async () => {
+  it('saves and sends the same for a member who never presses the microphone as for one with no microphone at all', async () => {
     fake();
     try {
       const keystrokes = async () => {
@@ -957,7 +957,11 @@ describe.each<BoxKind>(['chat', 'write'])('a spoken answer in a live case box (%
       await act(async () => undefined);
       expect(runs.started).toBe(0);
       expect(runs.drafted).toEqual(without.drafted);
-      expect(runs.drafted[0]).toEqual([runs.drafted[0][0], 'Demand, supply and cost', undefined]); // one save, once typing stopped
+      // typing for about three and a half seconds without a pause: saved once while it went on, and once with the whole of it after it stopped
+      const texts = runs.drafted.map(([, text]) => text);
+      expect(texts[0].length).toBeLessThan('Demand, supply and cost'.length); // saved before typing stopped,
+      expect('Demand, supply and cost'.startsWith(texts[0])).toBe(true); // as what was there then,
+      expect(texts).toContain('Demand, supply and cost'); // and the whole of it once it had
       expect(runs.drafted.every(([, , voice]) => voice === undefined)).toBe(true);
       expect(runs.sent).toEqual(without.sent);
       expect(runs.sent).toEqual([['Demand, supply and cost', false]]);

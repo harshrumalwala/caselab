@@ -12,7 +12,7 @@ import { SAMPLE_LIBRARY, SAMPLE_LIBRARY_SOLUTIONS } from '../../test/fakeBackend
 import { fakeSpeech, type FakeSpeech } from '../../test/fakeSpeech';
 import { createMemoryLive } from '../../test/memoryLive';
 import { LiveSessionScreen } from './LiveSession';
-import { SPOKEN_SAVE_MS } from './liveParts';
+import { WORKING_SAVE_MS } from './liveParts';
 import { useLiveSession } from './useLiveSession';
 
 const NOON = Date.parse('2026-12-23T12:00:00Z');
@@ -129,9 +129,56 @@ describe('speaking through the end of a timed writing stage', () => {
     expect(kept).toEqual(words.slice(0, kept.length)); // in order, nothing invented
     const lastKept = heardAt[kept.length - 1];
     const lost = hard - lastKept;
-    // Criterion 12, measured: what is lost is what was said after the last save, which is at most SPOKEN_SAVE_MS before the end.
-    expect(lost).toBeLessThanOrEqual(SPOKEN_SAVE_MS);
+    // Criterion 12, measured: what is lost is what was said after the last save, which is at most WORKING_SAVE_MS before the end.
+    expect(lost).toBeLessThanOrEqual(WORKING_SAVE_MS);
     expect(lastKept).toBeLessThan(hard); // and nothing said after the end counts
+  });
+
+  it('gives a member typing without a pause through the end the same 30 seconds of grace, and the clock takes all but the last seconds', async () => {
+    // The owner's case of 2026-12-28: typing flat out through the last forty seconds saved nothing, because a typed draft was saved only
+    // once typing stopped for a second. No save reached the case in the last 20 seconds, so there was no grace, and the hand-in the
+    // clock took was missing those forty seconds.
+    for (const stage of ['framework', 'recommendation'] as const) {
+      cleanup();
+      vi.setSystemTime(NOON);
+      const c = setUp();
+      await c.start();
+      await c.click('Ready for framework');
+      await c.click('Ready to write');
+      if (stage === 'recommendation') {
+        await c.click(/^Hand in framework$/).catch(() => undefined);
+      }
+      const stageName = stage === 'framework' ? 'framework_write' : 'recommend_write';
+      if (stage === 'recommendation') {
+        // the quickest way to the recommendation from here: end the discussion and take the thinking stage straight away
+        while (c.stored().stage !== 'recommend_think' && c.stored().stage !== 'recommend_write' && c.stored().stage !== 'done') await advance(5000);
+        if (c.stored().stage === 'recommend_think') await c.click('Ready to write');
+      }
+      expect(c.stored().stage).toBe(stageName);
+      const label = stage === 'framework' ? 'Your framework' : 'Your recommendation';
+      const soft = c.stored().stageStartedAt + PLANNED_MS[stageName];
+      const hard = soft + WRITING_GRACE_MS;
+      await advance(soft - 40_000 - Date.now());
+      // a keystroke every 300 ms from forty seconds before the planned end until the stage is gone: never a one-second pause
+      let typed = '';
+      const typedAt: number[] = [];
+      while (c.stored().stage === stageName && Date.now() < hard + 3000) {
+        typed += String.fromCharCode(97 + (typed.length % 26));
+        typedAt.push(Date.now());
+        fireEvent.change(box(label), { target: { value: typed } });
+        await advance(300);
+        if (Date.now() > soft + 2000 && Date.now() < hard - 2000) {
+          expect(c.stored().stage, stage).toBe(stageName); // still writing past the planned end: into the grace
+          expect(stageEndsAt(c.stored()), stage).toBe(hard);
+        }
+      }
+      const piece = c.stored().submissions.find((s) => s.kind === stage);
+      expect(piece, stage).toMatchObject({ timedOut: true });
+      expect(typed.startsWith(piece!.text), stage).toBe(true); // what was typed, in order, nothing invented
+      const lastKept = typedAt[piece!.text.length - 1];
+      expect(hard - lastKept, stage).toBeLessThanOrEqual(WORKING_SAVE_MS + 1000); // at most the last few seconds are lost
+      expect(lastKept, stage).toBeLessThan(hard); // and nothing typed after the end counts
+    }
   });
 
   it('gives no grace to a member who never presses the microphone and leaves the stage idle, as before', async () => {
@@ -232,7 +279,7 @@ describe('a spoken draft after a refresh', () => {
     fireEvent.change(box('Your framework'), { target: { value: 'Profit:' } });
     await c.pressMic();
     act(() => c.speech.hear('revenue and'));
-    await advance(SPOKEN_SAVE_MS);
+    await advance(WORKING_SAVE_MS);
     expect(box('Your framework')).toHaveValue('Profit:');
     await c.refresh();
     // the recogniser went with the page, so the last guess it had saved is what comes back, as text the member can edit

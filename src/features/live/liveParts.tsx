@@ -14,8 +14,9 @@ import { DICTATION_COPY, useDictation, type Dictation, type DictationStatus } fr
 /**
  * Saves what is typed a moment after typing stops, and once more when the box goes away, so a refresh or a timeout never loses a draft.
  *
- * Given `maxWaitMs`, a value that never stops changing is still saved at least that often. That is for the microphone: the words still
- * being recognised change many times a second, so waiting for them to stop would save nothing while the member is speaking.
+ * Given `maxWaitMs`, a value that never stops changing is still saved at least that often. The answer boxes pass it always: someone
+ * typing flat out against the clock never stops for a second, and the words still being recognised change many times a second, so
+ * waiting for either to stop would save nothing while the member is working.
  */
 export function useAutosave(value: string, save: (text: string) => void, delayMs = 1000, maxWaitMs?: number): void {
   const latest = useRef(value);
@@ -52,11 +53,13 @@ export function useAutosave(value: string, save: (text: string) => void, delayMs
 }
 
 /**
- * While the microphone is listening, what the box holds plus the words still being recognised is saved at least this often. It is what
- * makes speaking count as working, exactly as typing does: the save moves the case's "last worked on" time, so someone talking at the
- * buzzer gets the 30 seconds someone typing at the buzzer gets, and the draft the clock takes holds what they had said (issue #275).
+ * While the member keeps working, what the box holds (plus, while the microphone listens, the words still being recognised) is saved at
+ * least this often. The save moves the case's "last worked on" time, so someone typing or talking at the buzzer gets the 30 seconds of
+ * grace, and the draft the clock takes holds all but the last few seconds of it. Speaking had this from issue #275; typing had only the
+ * save a second after it stopped, so a member typing without a pause through the last minute reached the end with nothing saved since
+ * they started that stretch, no grace, and a hand-in missing it (found in the owner's case of 2026-12-28).
  */
-export const SPOKEN_SAVE_MS = 3000;
+export const WORKING_SAVE_MS = 3000;
 
 type DraftSaver = (key: DraftKey, text: string, voice?: boolean) => void | Promise<unknown>;
 
@@ -64,8 +67,8 @@ type DraftSaver = (key: DraftKey, text: string, voice?: boolean) => void | Promi
  * A box the member types into and, given a `speech`, speaks into: the text, its saving, and whether any of it was spoken.
  *
  * - Spoken words are added to the end of what is there (`appendSpoken`); the textarea only ever shows what is committed, so typing wins.
- * - While listening, the draft saved is the box plus the words still being recognised, at least every `SPOKEN_SAVE_MS`, marked spoken.
- *   With the microphone off nothing about saving changes.
+ * - While listening, the draft saved is the box plus the words still being recognised, at least every `WORKING_SAVE_MS`, marked spoken.
+ *   Typing is saved the same way, at least every `WORKING_SAVE_MS` while it keeps going; the microphone being on or off changes that not at all.
  * - Every save from a box with a spoken word in it says so, and so does the hand-in. The case remembers the mark across a refresh
  *   (issue #274), so a box opened again with a spoken draft in it is still handed in as spoken, even though this screen has forgotten.
  * - `takeAll()` is for Hand in and Send: it stops the microphone, waits for the last words, and gives back the whole text.
@@ -107,7 +110,7 @@ function useSpokenBox({ draftKey, initial, onDraft, speech }: { draftKey: DraftK
   const listening = dictation.status === 'listening';
   // The textarea never shows the words still being heard, but the draft holds them: that is what keeps a speaker "working".
   const draftValue = listening && dictation.interim ? appendSpoken(text, dictation.interim) : text;
-  useAutosave(draftValue, save, 1000, listening ? SPOKEN_SAVE_MS : undefined);
+  useAutosave(draftValue, save, 1000, WORKING_SAVE_MS);
 
   const type = (value: string) => {
     dictation.clearProblem();
