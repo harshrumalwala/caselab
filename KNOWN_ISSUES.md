@@ -727,11 +727,13 @@ it does is in README ("It says whether your figure is right"). What it leaves op
   is") goes through; the directive is the first line and this is the net, as with `withoutVerdicts`.
 - **After a member states a figure, an opening "Right." or "Exactly." goes too**, in every mode, because it reads as confirming the
   figure. In an interview that word was also part of the neutral acknowledgement; what follows it in the sentence is kept.
-- **A whole number ending in zeros is read at its last digit.** "Within half a unit of the last digit written" cannot tell "80%" meant
-  as a rounding to the ten from "80%" meant exactly, so "80%" for 82% is rejected, as are "800" for 820 and "20K" for 18.5K. Over the
-  library, stating every labelled result rounded to one significant digit gave 1,670 rejections, all of them this shape (2026-12-29).
-  Whether such a figure should count as close is open. (The first build's "whichever is wider" rule called "7M" right for 6.6M; since
-  PR #290's review a figure inside its rounding but more than 5% off is close, which is not a rejection.)
+- **A whole number's trailing zeros are read as its rounding** (coordinator's ruling, 2026-12-29, on PR #290), so "80%" is to the ten
+  points and "20K" to the ten thousand; a decimal point is read as written ("80.0%" is to the tenth). Before the ruling, the 1,670
+  rejections of every labelled result rounded to one significant digit were all this shape; after it there are none. The cost is a wider
+  window for coincidences: a figure 25% too high, stated by its own label, was confirmed against another result of the same case 46
+  times in 6,171 (32 of them a whole number ending in zeros), up from 34. A figure that ends in zeros because it is exact ("1,000
+  stores") is read as a rounding too. (The first build's "whichever is wider" rule called "7M" right for 6.6M; since PR #290's review a
+  figure inside its rounding but more than 5% off is close, which is not a rejection.)
 - **Signs are not compared** (a book prints a loss as "(5)", "-5" or a word), so a figure with the wrong sign is checked on its size.
 - **Pairing is by words, so it can pair wrongly.** A figure the member derived for some in-between step that the book does not list,
   said next to a word that names one result, is compared with that result and can be rejected though it is right for what the member

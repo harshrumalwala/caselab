@@ -3390,6 +3390,23 @@ describe('Bucket confirms or rejects the member\'s figures (issue #285)', () => 
       expect(graded(near, step0, 'Annual revenue is 7M')).toEqual([['7M', 'right']]);
     });
 
+    it("reads a whole number's trailing zeros as its rounding, and a decimal point as written (ruling on PR #290)", () => {
+      const graded = (text: string) =>
+        checkFigures(sol(rounded), step0, text).map((v) => [v.said, v.right ? 'right' : v.close ? 'close' : 'wrong']);
+      const rounded = {
+        ...BAKERY,
+        steps: [{ ...BAKERY.steps[0], calc: ['Repeat share = 41 / 50 = 82%', 'Units sold = 41 x 20 = 820', 'Monthly cost = 37 x $500 = $18.5K'] }],
+      };
+      // "80%" is to the ten points, so it covers 75% to 85%, and is 2.4% off 82%.
+      expect(graded('The repeat share is 80%')).toEqual([['80%', 'right']]);
+      // "800" is to the hundred, and 2.4% off 820.
+      expect(graded('Units sold come to 800')).toEqual([['800', 'right']]);
+      // "20K" is to the ten thousand, so it covers 15K to 25K, but is 8% off $18.5K.
+      expect(graded('The monthly cost is 20K')).toEqual([['20K', 'close']]);
+      // "80.0%" says it is exact to a tenth of a point, so it is two points off.
+      expect(graded('The repeat share is 80.0%')).toEqual([['80.0%', 'wrong']]);
+    });
+
     it('says close in the same words in every mode', () => {
       const [v] = checkFigures(sol(BAKERY), step0, 'Annual revenue is 7M');
       for (const mode of ['practice', 'interview', 'learning'] as const) expect(verdictLine(v, mode)).toBe('7M is close; take it to one more digit.');

@@ -598,10 +598,22 @@ interface WrittenFigure extends Figure {
   scale: number;
   /** No scale word and no percent sign: compared in the units its result is written in. */
   bare: boolean;
-  /** One unit of the last digit written, before the scale: 0.1 in "6.6M", 1 in "6,600,000". */
+  /**
+   * One unit of the last digit that carries precision, before the scale: 0.1 in "6.6M" and in "80.0%". A whole number's trailing zeros
+   * are its rounding, so the unit is its last non-zero digit's: 10 in "80%", 100 in "800", 10 in the "20" of "20K" (coordinator's ruling
+   * on PR #290).
+   */
   digit: number;
   start: number;
   end: number;
+}
+
+/** The unit of the last digit that carries precision in a number as written (see `digit`). */
+function precisionOf(number: string): number {
+  const [whole, decimals] = number.replace(/,/g, '').split('.');
+  if (decimals !== undefined) return 10 ** -decimals.length;
+  const zeros = /0*$/.exec(whole)?.[0].length ?? 0;
+  return zeros > 0 && zeros < whole.length ? 10 ** zeros : 1;
 }
 
 function writtenFigures(text: string): WrittenFigure[] {
@@ -623,7 +635,7 @@ function writtenFigures(text: string): WrittenFigure[] {
       written: sign * written,
       scale,
       bare: !suffix,
-      digit: 10 ** -(number.split('.')[1]?.length ?? 0),
+      digit: precisionOf(number),
       start: m.index + lead,
       end: m.index + lead + raw.length,
     });
