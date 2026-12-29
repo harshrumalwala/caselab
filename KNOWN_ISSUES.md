@@ -718,6 +718,46 @@ move whenever the file does, so the quoted words are the reliable part):
   that lists it anyway produces a near-duplicate line under Left unfinished; nothing de-duplicates it. The same entry appears for a case
   ended early, where the parts after the end were never reached either, and goes into the logged case's notes ("Not finished: ...").
 
+## The engine's verdict on a member's figure (issue #285, 2026-12-28)
+
+`checkFigures`, `workedResults`, `withoutFigureVerdicts` and `figuresChecked` in `supabase/functions/_shared/liveCaseCoach.ts`. What
+it does is in README ("It says whether your figure is right"). What it leaves open:
+- **The model's own verdict is caught by wording.** `judgesAFigure` matches the shapes of the run that prompted the issue ("you have the
+  weekly costs right", "landed the rail figure correctly") and the obvious variants. A verdict worded some other way ("Nice, 1.2M it
+  is") goes through; the directive is the first line and this is the net, as with `withoutVerdicts`.
+- **After a member states a figure, an opening "Right." or "Exactly." goes too**, in every mode, because it reads as confirming the
+  figure. In an interview that word was also part of the neutral acknowledgement; what follows it in the sentence is kept.
+- **A whole number's trailing zeros are read as its rounding** (coordinator's ruling, 2026-12-29, on PR #290), so "80%" is to the ten
+  points and "20K" to the ten thousand; a decimal point is read as written ("80.0%" is to the tenth). Before the ruling, the 1,670
+  rejections of every labelled result rounded to one significant digit were all this shape; after it there are none. The cost is a wider
+  window for coincidences: a figure 25% too high, stated by its own label, was confirmed against another result of the same case 46
+  times in 6,171 (32 of them a whole number ending in zeros), up from 34. A figure that ends in zeros because it is exact ("1,000
+  stores") is read as a rounding too. (The first build's "whichever is wider" rule called "7M" right for 6.6M; since PR #290's review a
+  figure inside its rounding but more than 5% off is close, which is not a rejection.)
+- **Signs are not compared** (a book prints a loss as "(5)", "-5" or a word), so a figure with the wrong sign is checked on its size.
+- **Pairing is by words, so it can pair wrongly.** A figure the member derived for some in-between step that the book does not list,
+  said next to a word that names one result, is compared with that result and can be rejected though it is right for what the member
+  meant. Two guards limit it: an operand of the member's own arithmetic is never judged, and a figure more than 1,000 times away from
+  the result its words name gets no verdict. Measured on the library, no result stated by its own label was ever rejected, but no
+  member's real text was available to measure the in-between case.
+- **A step's worked lines count only while that step is the part on the table.** An exhibit part that the plan took from a step does
+  not bring the step's lines with it (the plan does not record that link; out of scope while #287 changes `planBeats`), so on those
+  parts only the interviewer's tables are compared.
+- **Only the exhibit discussion is checked.** A figure stated in a clarifying question or in the starting direction gets no verdict,
+  though the model's own verdict is still taken out of a direction reply.
+- **The debrief's list is worked out again, not stored.** `figuresChecked` re-runs the check over the saved messages with the part that
+  was on the table at each one. A reply that was dropped because the case moved on while the model was thinking still has its member
+  message checked, so the debrief can list a verdict the member never read. A change to the check after a case was played changes what
+  that case's debrief is told.
+- **A learner can be held on a part by a rejected figure.** A message with a rejected figure never lands the part, in every mode (the
+  issue's criterion 5), and learning has no clock and never moves a learner on, so a learner who keeps a wrong figure stays on that part
+  until they correct it or press "move on". By design (PM, PR #290): a learner sets the pace and has the button. The dry run's scripted
+  `coached` learner closes each part with a fixed line that says "Revenue fell 12 percent ...", and in 4 of the 847 cases the book's
+  working has a revenue percentage that 12% does not match. It stalled there until PR #290 made it press "move on" when its part is
+  still open after its last message, as a real learner would; the line is unchanged, so the rejection is still played.
+- **It takes effect only after `npx supabase functions deploy live-case`**, and cases already started pick it up on their next message
+  (nothing is stored in the plan).
+
 ## The timer-driven hint is gone, and the 30-minute hard stop is not (issue #188, 2026-11-18)
 
 - **What went.** The whole timer-driven hint path, which no client could reach: `nextNudgeAt` (it returned null unconditionally), its

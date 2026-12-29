@@ -402,6 +402,40 @@ instruction. They are not in conflict, and the line between them is the single m
   "never state a result from a reference table", which does not cover a result that has been pre-printed as a row.
 - **Asking well is part of the case.** A member who asks for the right data and gets it has earned something; a member who asks for the
   conclusion is told, briefly, that it is theirs to make. Neither costs them a hint rung.
+- **A figure the member states is checked, and the verdict is the engine's, in every mode (issue #285, PM 2026-12-28, on PR #290).**
+  The owner, after a run where Bucket called wrong figures right and the debrief then marked them wrong: *"also let's have bucket
+  assert or reject my numbers so that i know if it's correct and if not i can go ahead and correct it for them"*. A figure that the
+  case's own working holds a result for is confirmed or rejected by code, in fixed words, and the model's own word on any figure is
+  removed from every reply. A rejection never states the right figure in practice or an interview; learning shows the working,
+  because the wrong figure is the try. A figure with nothing to compare against gets silence, never a confirmation (a line on each
+  would be noise, and most are inputs or in-between steps).
+  - **This is a carve-out from "an interview says nothing about whether you are right" (#130), and it is narrow.** #130 stopped replies
+    endorsing *readings*, which made guessing work. A verdict on arithmetic, decided by code against the book's working, rewards only
+    doing the sum, and a real interviewer does say "check that number". What an interview still does not get is the pointer to where
+    to look ("look again at the 75% you multiplied by"), because that is a hint, and an interview's hints come only from its ladder.
+  - **Accepted from the build, beyond the issue's text:** a figure is matched only against the results its own words name when they name
+    several; the factors of the member's own arithmetic are never judged; a figure more than 1,000 times away gets no verdict; a small
+    bare number (under 10, no unit) is only ever confirmed, being far more often a count; a percentage is compared only with a
+    percentage; and a leading "Right." or "Exactly." after a member's figure is removed in every mode, the interview's acknowledgement
+    included, because it reads as a verdict. Each removes a way of rejecting a figure that is right for what the member meant, or of
+    confirming one by accident.
+  - **Coarse figures. Is, from PR #290.** "Within half a unit of the last digit written" on its own let "7M" pass for 6.6M and "1M" for
+    1.2M, which is not "correct" in the owner's sense (PM ruling on the PR). A figure within 1% is right; a figure within its own
+    rounding and within 5% is right; a figure within its own rounding but more than 5% off is **close** ("7M is close; take it to one
+    more digit."), the same in every mode, and it does not count as a rejection. The 5% is a judgement, not a measurement.
+  - **A whole number's trailing zeros are its rounding (the coordinator's ruling on PR #290).** "80%" is read to its last non-zero
+    digit, so it is right for 82%; "800" is right for 820; "20K" is close for 18.5K; "80.0%" is read exactly. The reason: rejecting a
+    reasonable rounding is worse for the member than a rare false confirmation. The cost is that an exact round count ("1,000 stores")
+    is read as rounded too.
+  - **The false-confirmation rate is accepted at 0.8% (PM, on PR #290).** Over the library, a figure 25% too high, stated by its own
+    label, was confirmed 49 times in 6,171. 46 of those matched a different result in the same case, and 32 of the 46 were figures
+    written with trailing zeros. It was 37 (0.6%) before the trailing-zeros rule and 99 in the first build. Before #285 the model
+    confirmed figures with no check at all. Accepted: a false confirmation now needs a stray figure that happens to land on another of
+    the case's results, while the alternative rejects members' ordinary roundings every time.
+  - **In learning, a rejected figure still keeps the part open.** A learner sets the pace and has the move-on button, so this cannot strand
+    a real member. The 4 dry-run runs that stalled on it were the harness's scripted learner, which never pressed the button. The fix is
+    in the harness, not in the rule: **is**, from PR #290. The `coached` candidate now presses move-on when its part is still open
+    after its last message, as a real learner would (12 runs), and the dry run is back to 0 failed.
 
 ### 3. Completion: a case must survive to the end
 

@@ -1,8 +1,15 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  checkFigures,
+  verdictLine,
   computedCells,
+  figuresChecked,
   figuresIn,
+  heldResults,
+  judgesAFigure,
+  withoutFigureVerdicts,
+  workedResults,
   gradesTheirReading,
   handleLive,
   hasTell,
@@ -3188,5 +3195,429 @@ describe('a hand-in the member spoke', () => {
     const after = view(await call({ type: 'submit', sessionId: id, text: 'so um demand', voice: true }));
     expect(after.submissions).toEqual([{ kind: 'framework', text: 'so um demand', timedOut: false }]);
     expect(w.db.get(id)!.state.submissions[0].voice).toBe(true);
+  });
+});
+
+/**
+ * Bucket told a member their weekly costs were right when every one was off by the same factor, and the debrief then marked them wrong
+ * (issue #285). The engine now checks the member's figures against the book's working itself, says so in its own words, and takes the
+ * model's word on it out of the reply. Every figure and name below is invented.
+ */
+describe('Bucket confirms or rejects the member\'s figures (issue #285)', () => {
+  const table = (over: Record<string, unknown>) => ({ title: '', caption: '', columns: [], rows: [], approx: false, howToRead: '', takeaways: [], chart: null, ...over });
+  /** What the member sees: trips, cost per trip and utilization by mode. */
+  const FLEET = table({
+    title: 'Exhibit 1: The fleet by mode',
+    columns: ['Mode', 'Trips per week', 'Cost per trip', 'Utilization'],
+    rows: [['Rail', '40', '$40,000', '75%'], ['Truck', '120', '$5,000', '75%'], ['Air', '10', '$90,000', '75%'], ['Sea', '4', '$250,000', '75%']],
+    howToRead: 'Weekly cost is trips times cost per trip SECRET-HOW-FLEET',
+    takeaways: ['Rail is the costliest mode SECRET-TAKE-FLEET'],
+  });
+  /** The interviewer's working: the weekly cost per mode, with no utilization in it. */
+  const GUIDE = table({
+    title: 'Interviewer guidance: weekly cost by mode',
+    columns: ['Mode', 'Weekly cost'],
+    rows: [['Rail', '40 x $40,000 = $1.6M'], ['Truck', '120 x $5,000 = $600K'], ['Air', '10 x $90,000 = $900K'], ['Sea', '4 x $250,000 = $1M']],
+  });
+  const FREIGHT = {
+    ...SOLUTION,
+    prompt: 'A freight company wants to know which of its four transport modes to cut back.',
+    facts: ['The company runs rail, truck, air and sea routes.'],
+    clarifyingQuestions: [],
+    steps: [],
+    exhibits: [FLEET, GUIDE],
+  };
+  /** A case talked through: one step whose worked lines are the book's arithmetic. */
+  const BAKERY = {
+    ...SOLUTION,
+    prompt: 'A bakery chain wants to know what its new pastry line is worth.',
+    facts: ['The line sells 220,000 pastries a year at $30 each.', 'Costs on the line are $1.2M a year.'],
+    clarifyingQuestions: [],
+    exhibits: [],
+    steps: [
+      {
+        title: 'Size the pastry line',
+        body: 'Revenue first, then the margin SECRET-BAKERY-BODY',
+        calc: ['Annual revenue = 220,000 x $30 = $6.6M', 'Margin: ($6.6M - $1.2M) / $6.6M = 82%'],
+        whatToNotice: 'The line is worth keeping SECRET-BAKERY-NOTICE',
+        commonMiss: [],
+        checkYourself: [],
+      },
+    ],
+  };
+  /** The book's results in FREIGHT, none of which a reply may state in practice or an interview. */
+  const BOOK = [1.6e6, 6e5, 9e5, 1e6];
+  const WRONG = 'Rail: 40 x 40,000 x 75% = 1.2M a week. Truck comes to 450K, air 675K and sea 750K.';
+  const FLATTERY = 'Correct, you have the weekly costs right. What does that tell you about where to cut?';
+
+  const sol = (raw: unknown) => readSolution(raw)!;
+  const step0 = { kind: 'step' as const, index: 0 };
+  const said = (r: LiveView): string => r.messages.at(-1)!.text;
+  const statesABookFigure = (text: string): boolean => figuresIn(text).some((f) => BOOK.includes(f.value));
+
+  /** A case in the given mode on its first part, with `w.asked` cleared. */
+  async function onFirstPart(raw: unknown, mode: 'practice' | 'interview' | 'learning'): Promise<string> {
+    w.deps.loadCase = async (id) => (id === LIB ? { info: INFO, solution: raw } : null);
+    const id = view(await call({ type: 'start', libraryId: LIB, mode })).sessionId;
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'ready', sessionId: id });
+    await call({ type: 'submit', sessionId: id, text: 'Cost, volume, service' });
+    w.script.reply = () => turn('Understood. Let us look at some data.', { direction_clear: true, assessment: 'progress' });
+    expect(view(await call({ type: 'say', sessionId: id, text: 'I would start with cost' })).stage).toBe('exhibits');
+    w.asked.length = 0;
+    return id;
+  }
+  const say = async (id: string, text: string): Promise<LiveView> => view(await call({ type: 'say', sessionId: id, text }));
+
+  describe('four wrong figures, and a model that calls them correct', () => {
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      it(`rejects each of them and confirms none, in ${mode}`, async () => {
+        const id = await onFirstPart(FREIGHT, mode);
+        w.script.reply = () => turn(FLATTERY, { assessment: 'progress' });
+        const text = said(await say(id, WRONG));
+        for (const figure of ['1.2M', '450K', '675K', '750K']) expect(text, figure).toContain(`${figure}: it doesn't match my numbers`);
+        expect(text).not.toMatch(/\bis right\b|correct|you have the weekly costs right/i);
+        expect(text).toContain('What does that tell you about where to cut?'); // the model's question survives its verdict
+        if (mode === 'practice') {
+          expect(text).toContain('Check 1.2M: it doesn\'t match my numbers. Look again at the 75% you multiplied by.');
+          expect(text).toContain('Check 450K: it doesn\'t match my numbers. Look again at the inputs you used');
+        }
+        if (mode === 'interview') {
+          expect(text).toContain('Check your working on 1.2M: it doesn\'t match my numbers.');
+          expect(text).not.toContain('Look again'); // where to look is a hint, and an interview gives hints only from its ladder
+        }
+        if (mode === 'learning') expect(text).toContain('Check 1.2M: it doesn\'t match my numbers. I get 40 x $40,000 = $1.6M.');
+        // Practice and interview never state the result the member is correcting towards.
+        if (mode !== 'learning') {
+          expect(statesABookFigure(text), text).toBe(false);
+          expect(statesHeldResult(text, heldResults(sol(FREIGHT), w.db.get(id)!.state))).toBe(false);
+        }
+      });
+    }
+
+    it('reaches the debrief: the feedback request lists what was confirmed and what was rejected', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn('Go on.', { assessment: 'progress' });
+      await say(id, 'Rail is 1.6M a week');
+      await say(id, 'Truck comes to 450K');
+      w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
+      await call({ type: 'end', sessionId: id });
+      await call({ type: 'finish', sessionId: id });
+      const sent = lastAsked('feedback').messages[0].content;
+      expect(sent).toContain('Your feedback must agree with these verdicts');
+      expect(sent).toContain('Confirmed as right: "1.6M" (Rail / Weekly cost).');
+      expect(sent).toContain('Told it did not match: "450K" (Truck / Weekly cost), where the book\'s working has $600K.');
+    });
+
+    it('says nothing about checked figures to the debrief of a case where none were stated', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn('Go on.', { assessment: 'progress' });
+      await say(id, 'Rail looks like the costliest mode');
+      w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
+      await call({ type: 'end', sessionId: id });
+      await call({ type: 'finish', sessionId: id });
+      expect(lastAsked('feedback').messages[0].content).not.toContain('Figures the interviewer checked');
+    });
+  });
+
+  describe('a right figure is said to be right, in every mode', () => {
+    for (const mode of ['practice', 'interview', 'learning'] as const) {
+      it(`a computed cell, in ${mode}`, async () => {
+        const id = await onFirstPart(FREIGHT, mode);
+        w.script.reply = () => turn('Okay. What would you compare it with?', { assessment: 'progress' });
+        const text = said(await say(id, 'Rail is 1.6M a week'));
+        expect(text).toBe('1.6M is right. Okay. What would you compare it with?');
+      });
+
+      it(`a worked line of the step on the table, in ${mode}`, async () => {
+        const id = await onFirstPart(BAKERY, mode);
+        w.script.reply = () => turn('Go on: what does that leave after costs?', { assessment: 'progress' });
+        const text = said(await say(id, 'Annual revenue is $6.6M'));
+        expect(text).toBe('$6.6M is right. Go on: what does that leave after costs?');
+      });
+    }
+
+    it('tells the model the verdict is the app\'s to give, in every mode', async () => {
+      for (const mode of ['practice', 'interview', 'learning'] as const) {
+        const id = await onFirstPart(FREIGHT, mode);
+        w.script.reply = () => turn('Go on.', { assessment: 'progress' });
+        await say(id, 'Rail is 1.6M a week');
+        expect(w.asked.at(-1)!.messages.at(-1)!.content, mode).toContain('the app checks it');
+        await call({ type: 'end', sessionId: id });
+      }
+    });
+
+    it('confirms a figure the model refused to talk about, too', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.deps.ask = async () => ({ text: '', stopReason: 'refusal' });
+      expect(said(await say(id, 'Rail is 1.6M a week, so what is the answer?'))).toBe(`1.6M is right. ${WORK_IS_YOURS}`);
+    });
+  });
+
+  describe('shorthand and tolerance', () => {
+    const verdicts = (text: string) => checkFigures(sol(BAKERY), step0, text).map((v) => [v.said, v.right]);
+
+    it('reads $, commas, K / M / B and the words for them as the same figure', () => {
+      for (const written of ['6.6M', '$6,600,000', '6.6 million', '6600K', '$0.0066B', '6.6mm']) {
+        expect(verdicts(`Annual revenue is ${written}`), written).toEqual([[written, true]]);
+      }
+      // A bare number is read in the units its result is written in.
+      expect(verdicts('Annual revenue is 6.6')).toEqual([['6.6', true]]);
+    });
+
+    it('counts a figure 1% off as right and one 3% off as wrong', () => {
+      expect(verdicts('Annual revenue is $6,666,000')).toEqual([['$6,666,000', true]]);
+      expect(verdicts('Annual revenue is $6,534,000')).toEqual([['$6,534,000', true]]);
+      expect(verdicts('Annual revenue is $6,798,000')).toEqual([['$6,798,000', false]]);
+      expect(verdicts('Annual revenue is 6.8M')).toEqual([['6.8M', false]]);
+    });
+
+    it('calls a figure inside its own rounding but more than 5% off close, not right (PM, PR #290)', () => {
+      const graded = (raw: unknown, beat: typeof step0 | undefined, text: string) =>
+        checkFigures(sol(raw), beat, text).map((v) => [v.said, v.right ? 'right' : v.close ? 'close' : 'wrong']);
+      // "7M" is rounded to the million, so it covers 6.5M to 7.5M, but it is 6% off 6.6M.
+      expect(graded(BAKERY, step0, 'Annual revenue is 7M')).toEqual([['7M', 'close']]);
+      // Outside its own rounding it is simply wrong.
+      expect(graded(BAKERY, step0, 'Annual revenue is 6.5M')).toEqual([['6.5M', 'wrong']]);
+      const costs = { ...BAKERY, steps: [{ ...BAKERY.steps[0], calc: ['Line costs = 40,000 x $30 = $1.2M', 'Annual revenue = 219,333 x $30 = $6.58M'] }] };
+      expect(graded(costs, step0, 'Line costs are 1M')).toEqual([['1M', 'close']]);
+      // Within its rounding and within 5% (here within 1% as well) it stays right.
+      expect(graded(costs, step0, 'Annual revenue is 6.6M')).toEqual([['6.6M', 'right']]);
+      // 3.3% off but outside its own rounding (6.75M to 6.85M): wrong.
+      expect(graded(costs, step0, 'Annual revenue is 6.8M')).toEqual([['6.8M', 'wrong']]);
+      // Inside its own rounding and 4.5% off: right.
+      const near = { ...BAKERY, steps: [{ ...BAKERY.steps[0], calc: ['Annual revenue = 223,333 x $30 = $6.7M'] }] };
+      expect(graded(near, step0, 'Annual revenue is 7M')).toEqual([['7M', 'right']]);
+    });
+
+    it("reads a whole number's trailing zeros as its rounding, and a decimal point as written (ruling on PR #290)", () => {
+      const graded = (text: string) =>
+        checkFigures(sol(rounded), step0, text).map((v) => [v.said, v.right ? 'right' : v.close ? 'close' : 'wrong']);
+      const rounded = {
+        ...BAKERY,
+        steps: [{ ...BAKERY.steps[0], calc: ['Repeat share = 41 / 50 = 82%', 'Units sold = 41 x 20 = 820', 'Monthly cost = 37 x $500 = $18.5K'] }],
+      };
+      // "80%" is to the ten points, so it covers 75% to 85%, and is 2.4% off 82%.
+      expect(graded('The repeat share is 80%')).toEqual([['80%', 'right']]);
+      // "800" is to the hundred, and 2.4% off 820.
+      expect(graded('Units sold come to 800')).toEqual([['800', 'right']]);
+      // "20K" is to the ten thousand, so it covers 15K to 25K, but is 8% off $18.5K.
+      expect(graded('The monthly cost is 20K')).toEqual([['20K', 'close']]);
+      // "80.0%" says it is exact to a tenth of a point, so it is two points off.
+      expect(graded('The repeat share is 80.0%')).toEqual([['80.0%', 'wrong']]);
+    });
+
+    it('says close in the same words in every mode', () => {
+      const [v] = checkFigures(sol(BAKERY), step0, 'Annual revenue is 7M');
+      for (const mode of ['practice', 'interview', 'learning'] as const) expect(verdictLine(v, mode)).toBe('7M is close; take it to one more digit.');
+    });
+
+    it('compares percentages in points, and a bare number as a percentage when the result is one', () => {
+      expect(verdicts('The margin is 82%')).toEqual([['82%', true]]);
+      expect(verdicts('The margin is 82 percent')).toEqual([['82%', true]]);
+      expect(verdicts('The margin is 82')).toEqual([['82', true]]);
+      expect(verdicts('The margin is 85%')).toEqual([['85%', false]]);
+    });
+
+    it('confirms a figure that matches a result with no label, and leaves an unlabelled wrong one alone', () => {
+      expect(verdicts('I get 6.6M')).toEqual([['6.6M', true]]);
+      expect(verdicts('I get 6.8M')).toEqual([]);
+    });
+
+    it('pairs a figure with the result its words name, wherever the words are', () => {
+      const v = checkFigures(sol(FREIGHT), undefined, '1.2M for rail, 450K for truck');
+      expect(v.map((x) => [x.said, x.right, x.result.labelText])).toEqual([
+        ['1.2M', false, 'Rail / Weekly cost'],
+        ['450K', false, 'Truck / Weekly cost'],
+      ]);
+      // A figure whose words name every mode at once names none of them, and a wrong one is then left alone.
+      expect(checkFigures(sol(FREIGHT), undefined, 'The weekly cost is 1.2M')).toEqual([]);
+    });
+
+    it('never reads a percentage against a figure that is not one', () => {
+      const PLAIN = { ...GUIDE, rows: [['Rail', '40 x 30 = 1,200'], ['Truck', '120 x 1 = 120']] };
+      const plain = sol({ ...FREIGHT, exhibits: [FLEET, PLAIN] });
+      // "12%" says nothing about a result printed as 1,200 or 120, either way.
+      expect(checkFigures(plain, undefined, 'Rail is 12%')).toEqual([]);
+      expect(checkFigures(plain, undefined, 'Truck is 120%')).toEqual([]);
+    });
+
+    it('uses a scale word against a result printed bare only to confirm, never to reject', () => {
+      const MILLIONS = { ...GUIDE, columns: ['Mode', 'Weekly cost ($M)'], rows: [['Rail', '400 x 0.04 = 16'], ['Truck', '2,400 x 0.005 = 12']] };
+      const millions = sol({ ...FREIGHT, exhibits: [FLEET, MILLIONS] });
+      expect(checkFigures(millions, undefined, 'Rail is 16M').map((v) => [v.said, v.right])).toEqual([['16M', true]]);
+      expect(checkFigures(millions, undefined, 'Rail is 1,600M')).toEqual([]);
+    });
+
+    it('does not borrow the words after a figure when the words before it name something else', () => {
+      // "Revenue" names nothing in this working, so "truck" after the figure is not taken to be what the 450K is.
+      expect(checkFigures(sol(FREIGHT), undefined, 'Revenue fell to 450K while truck costs rose')).toEqual([]);
+      // A figure that leads its clause is named by what follows it.
+      expect(checkFigures(sol(FREIGHT), undefined, '450K for truck').map((v) => [v.said, v.right])).toEqual([['450K', false]]);
+    });
+
+    it('confirms a figure whose words name several results only against one of those', () => {
+      const ANNUAL = { ...GUIDE, columns: ['Mode', 'Weekly cost', 'Annual cost'], rows: [['Rail', '40 x $40,000 = $1.6M', '52 x $1.6M = $83.2M'], ['Truck', '120 x $5,000 = $600K', '52 x $600K = $31.2M']] };
+      const both = sol({ ...FREIGHT, exhibits: [FLEET, ANNUAL] });
+      // "Weekly cost" names both weekly results; 600K is one of them.
+      expect(checkFigures(both, undefined, 'The weekly cost is 600K').map((v) => [v.said, v.right, v.result.labelText])).toEqual([['600K', true, 'Truck / Weekly cost']]);
+      // 31.2M is a result too, but not one of the ones its words named: it is not confirmed.
+      expect(checkFigures(both, undefined, 'The weekly cost is 31.2M')).toEqual([]);
+    });
+
+    it('builds the list of results from the working itself, labels and all', () => {
+      expect(workedResults(sol(FREIGHT)).map((r) => [r.figure.raw, r.labelText])).toEqual([
+        ['$1.6M', 'Rail / Weekly cost'],
+        ['$600K', 'Truck / Weekly cost'],
+        ['$900K', 'Air / Weekly cost'],
+        ['$1M', 'Sea / Weekly cost'],
+      ]);
+      expect(workedResults(sol(BAKERY), step0).map((r) => [r.figure.raw, r.labelText])).toEqual([
+        ['$6.6M', 'Annual revenue'],
+        ['82%', 'Margin'],
+      ]);
+      // The step's lines are the working only while that step is the part on the table.
+      expect(workedResults(sol(BAKERY))).toEqual([]);
+    });
+  });
+
+  describe('a figure there is nothing to check against', () => {
+    it('gets no verdict, and the model\'s "that\'s right" about it is removed', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn("That's right. What would you do with the overheads?", { assessment: 'progress' });
+      const text = said(await say(id, 'Overheads come to 2.3M a year'));
+      expect(text).toBe('What would you do with the overheads?');
+    });
+
+    it('never judges an input the member restates from the exhibit or the case', () => {
+      expect(checkFigures(sol(FREIGHT), undefined, 'Rail runs 40 trips a week at $40,000 each, at 75% utilization')).toEqual([]);
+      expect(checkFigures(sol(BAKERY), step0, 'We sell 220,000 pastries at $30 and the line costs $1.2M')).toEqual([]);
+    });
+
+    it('never judges a factor of the member\'s own arithmetic, only what it comes to', () => {
+      const v = checkFigures(sol(FREIGHT), undefined, 'Rail is 40 x 30,000 = 1.2M');
+      expect(v.map((x) => x.said)).toEqual(['1.2M']);
+    });
+
+    it('does nothing at all on a case with no working', () => {
+      expect(checkFigures(sol(SOLUTION), undefined, 'Off-peak is 31% and revenue is 4.2M')).toEqual([]);
+    });
+  });
+
+  describe('learning mode', () => {
+    it('checks the figures although it holds no result back', async () => {
+      const id = await onFirstPart(FREIGHT, 'learning');
+      expect(heldResults(sol(FREIGHT), w.db.get(id)!.state)).toEqual([]);
+      w.script.reply = () => turn('Let us look at how you got there.', { assessment: 'partial' });
+      expect(said(await say(id, 'Rail comes to 1.2M a week'))).toBe("Check 1.2M: it doesn't match my numbers. I get 40 x $40,000 = $1.6M. Let us look at how you got there.");
+      w.script.reply = () => turn('Good. What next?', { assessment: 'progress' });
+      expect(said(await say(id, 'Rail comes to 1.6M a week then'))).toBe('1.6M is right. Good. What next?');
+    });
+  });
+
+  describe('the help ladder', () => {
+    it('a message with a rejected figure does not land the point and does not reset the count', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn('Have a look at the trips first.', { assessment: 'stuck' });
+      await say(id, 'Not sure where to start');
+      const before = w.db.get(id)!.state.beats[0];
+      expect(before.asked).toBe(1);
+      w.script.reply = () => turn('Exactly right, rail is the one to cut.', { assessment: 'progress', beat_complete: true });
+      const r = await say(id, 'Rail comes to 1.2M a week, so cut rail');
+      const after = w.db.get(id)!.state.beats[0];
+      expect(after.outcome).toBe('open'); // the part is still on the table
+      expect(r.beatsShown).toBe(1);
+      expect(after.asked).toBe(2); // and a step forward would have set this back to 0
+      expect(after.partials).toBe(1);
+    });
+
+    it('a close figure is not a rejection: the part still closes and the score stands', async () => {
+      const id = await onFirstPart(FREIGHT, 'learning');
+      w.script.reply = () => turn('That is the lesson on this one.', { assessment: 'progress', beat_complete: true });
+      // 2M is inside its own rounding of the book's $1.6M, and 25% off it.
+      const r = await say(id, 'Rail comes to 2M a week, the costliest, so cut rail first');
+      expect(r.messages.find((m) => m.text.startsWith('2M'))?.text).toBe('2M is close; take it to one more digit. That is the lesson on this one.');
+      expect(w.db.get(id)!.state.beats[0].outcome).toBe('independent');
+      const [close] = checkFigures(sol(FREIGHT), undefined, 'Rail is 2M');
+      const t = parseTurn(JSON.stringify(turn('Go on.', { assessment: 'progress', beat_complete: true })), [], FALLBACK, 700, 'none', [], {
+        mode: 'interview',
+        kind: 'exhibit',
+        memberText: 'Rail is 2M, so cut rail',
+        verdicts: [close],
+      })!;
+      expect([t.assessment, t.beatComplete]).toEqual(['progress', true]);
+    });
+
+    it('lists a close figure to the debrief as close', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn('Go on.', { assessment: 'progress' });
+      await say(id, 'Rail is 2M a week');
+      w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
+      await call({ type: 'end', sessionId: id });
+      await call({ type: 'finish', sessionId: id });
+      const sent = lastAsked('feedback').messages[0].content;
+      expect(sent).toContain('Close, and asked for one more digit: "2M" (Rail / Weekly cost), where the book\'s working has $1.6M.');
+      expect(sent).toContain('Told it did not match: (none).');
+      expect(sent).toContain('describe a close figure as close');
+    });
+
+    it('a message whose figures are all right moves on as before', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn('Good. Here is the next one.', { assessment: 'progress', beat_complete: true });
+      await say(id, 'Rail comes to 1.6M a week, the costliest, so cut rail first');
+      expect(w.db.get(id)!.state.beats[0].outcome).toBe('independent');
+    });
+
+    it('holds the score in parseTurn too, so the move-on test and the engine agree', () => {
+      const rejected = checkFigures(sol(FREIGHT), undefined, 'Rail is 1.2M');
+      expect(rejected).toHaveLength(1);
+      const t = parseTurn(JSON.stringify(turn('Spot on, the rail figure is correct.', { assessment: 'progress', beat_complete: true })), [], FALLBACK, 700, 'none', [], {
+        mode: 'practice',
+        kind: 'exhibit',
+        memberText: 'Rail is 1.2M',
+        verdicts: rejected,
+      })!;
+      expect(t.assessment).toBe('partial');
+      expect(t.beatComplete).toBe(false);
+      expect(t.message).toBe(`Check 1.2M: it doesn't match my numbers. Look again at the inputs you used and how you combined them. ${FALLBACK}`);
+    });
+  });
+
+  describe("the model's own word on a figure", () => {
+    it('is caught in the shapes the run found, and the obvious variants', () => {
+      for (const s of [
+        "You've landed the rail figure correctly.",
+        'You have the weekly costs right.',
+        'Those numbers look right to me.',
+        'That is correct.',
+        'Your maths checks out.',
+        'The truck figure is a bit high.',
+        'Double-check the rail number.',
+        "That doesn't match what I have.",
+      ])
+        expect(judgesAFigure(s, true), s).toBe(true);
+      // Without a figure from the member, a verdict about a figure still says so in its own words; a reading's praise is left alone.
+      expect(judgesAFigure('Your calculation is correct.', false)).toBe(true);
+      expect(judgesAFigure('Good thinking about the seasons.', false)).toBe(false);
+      expect(judgesAFigure('What is the right next step?', true)).toBe(false);
+    });
+
+    it('goes, and the rest of the reply stays', () => {
+      expect(withoutFigureVerdicts("You've landed the rail figure correctly. What about truck?", 'Rail is 1.2M')).toBe('What about truck?');
+      expect(withoutFigureVerdicts('Right, what does that mean for the client?', 'Rail is 1.2M')).toBe('What does that mean for the client?');
+      expect(withoutFigureVerdicts('You have the costs right — so which mode would you cut?', 'Rail is 1.2M')).toBe('So which mode would you cut?');
+      expect(withoutFigureVerdicts('Good thinking. Which mode would you cut?', 'Rail is the costliest')).toBe('Good thinking. Which mode would you cut?');
+    });
+
+    it('is worked out again for the debrief from the same messages', async () => {
+      const id = await onFirstPart(FREIGHT, 'interview');
+      w.script.reply = () => turn('Okay.', { assessment: 'progress' });
+      await say(id, 'Rail is 1.6M a week');
+      await say(id, 'Air is 675K');
+      expect(figuresChecked(sol(FREIGHT), w.db.get(id)!.state).map((v) => [v.said, v.right])).toEqual([
+        ['1.6M', true],
+        ['675K', false],
+      ]);
+    });
   });
 });
