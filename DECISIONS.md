@@ -428,8 +428,8 @@ instruction. They are not in conflict, and the line between them is the single m
     digit."), which does not count as a rejection. The 5% is a judgement, not a measurement.
   - **In learning, a rejected figure still keeps the part open.** A learner sets the pace and has the move-on button, so this cannot strand
     a real member. The 4 dry-run runs that stalled on it were the harness's scripted learner, which never presses the button; the fix
-    is in the harness (it now presses move-on when its part is still open after its last message, as a real learner would), not in
-    the rule.
+    belongs in the harness (it **should** press move-on when its part is still open after its last message, as a real learner
+    would; sent back on PR #290), not in the rule.
 
 ### 3. Completion: a case must survive to the end
 
