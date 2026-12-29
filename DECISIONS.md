@@ -419,17 +419,23 @@ instruction. They are not in conflict, and the line between them is the single m
     percentage; and a leading "Right." or "Exactly." after a member's figure is removed in every mode, the interview's acknowledgement
     included, because it reads as a verdict. Each removes a way of rejecting a figure that is right for what the member meant, or of
     confirming one by accident.
-  - **The false-confirmation rate is accepted at 0.6%.** Over the library, a figure 25% too high, stated by its own label, was confirmed 37
-    times in 6,171: 3 where the result is 0%, 4 where two results share a label, and 30 where the label named nothing and the figure
-    happened to equal another result. The first build confirmed 99. Before #285 the model confirmed figures with no check at all.
-  - **Coarse figures (should, sent back on PR #290).** "Within half a unit of the last digit written" on its own lets "7M" pass for
-    6.6M and "1M" for 1.2M, which is not "correct" in the owner's sense. A figure within 1% is right; a figure within its own rounding
-    and within 5% is right; a figure within its own rounding but more than 5% off is **close** ("7M is close; take it to one more
-    digit."), which does not count as a rejection. The 5% is a judgement, not a measurement.
+  - **Coarse figures. Is, from PR #290.** "Within half a unit of the last digit written" on its own let "7M" pass for 6.6M and "1M" for
+    1.2M, which is not "correct" in the owner's sense (PM ruling on the PR). A figure within 1% is right; a figure within its own
+    rounding and within 5% is right; a figure within its own rounding but more than 5% off is **close** ("7M is close; take it to one
+    more digit."), the same in every mode, and it does not count as a rejection. The 5% is a judgement, not a measurement.
+  - **A whole number's trailing zeros are its rounding (the coordinator's ruling on PR #290).** "80%" is read to its last non-zero
+    digit, so it is right for 82%; "800" is right for 820; "20K" is close for 18.5K; "80.0%" is read exactly. The reason: rejecting a
+    reasonable rounding is worse for the member than a rare false confirmation. The cost is that an exact round count ("1,000 stores")
+    is read as rounded too.
+  - **The false-confirmation rate is accepted at 0.8% (PM, on PR #290).** Over the library, a figure 25% too high, stated by its own
+    label, was confirmed 49 times in 6,171. 46 of those matched a different result in the same case, and 32 of the 46 were figures
+    written with trailing zeros. It was 37 (0.6%) before the trailing-zeros rule and 99 in the first build. Before #285 the model
+    confirmed figures with no check at all. Accepted: a false confirmation now needs a stray figure that happens to land on another of
+    the case's results, while the alternative rejects members' ordinary roundings every time.
   - **In learning, a rejected figure still keeps the part open.** A learner sets the pace and has the move-on button, so this cannot strand
-    a real member. The 4 dry-run runs that stalled on it were the harness's scripted learner, which never presses the button; the fix
-    belongs in the harness (it **should** press move-on when its part is still open after its last message, as a real learner
-    would; sent back on PR #290), not in the rule.
+    a real member. The 4 dry-run runs that stalled on it were the harness's scripted learner, which never pressed the button. The fix is
+    in the harness, not in the rule: **is**, from PR #290. The `coached` candidate now presses move-on when its part is still open
+    after its last message, as a real learner would (12 runs), and the dry run is back to 0 failed.
 
 ### 3. Completion: a case must survive to the end
 
