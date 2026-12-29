@@ -799,14 +799,17 @@ function isOperand(text: string, f: WrittenFigure): boolean {
   return OPERATOR_BEFORE.test(before) || OPERATOR_AFTER.test(text.slice(f.end, f.end + 40));
 }
 
-/** The ways a member's figure can be read against one result: as written, and, where one side is bare, in the other's units. */
-function readings(f: WrittenFigure, r: WrittenFigure): { value: number; digit: number }[] {
+/**
+ * The ways a member's figure can be read against one result: as written, and a bare number in the units its result is written in
+ * ("6.6" against "$6.6M", "15" against "15%"). A percentage is never read against a figure that is not one. `confirming` adds one more
+ * reading, used only to say a figure is right: a result printed bare under a heading that carries its units ("6.6" under "$M") against
+ * the number the member wrote before their scale word. It is never used to reject, because "12M" against a bare "1,200" says nothing.
+ */
+function readings(f: WrittenFigure, r: WrittenFigure, confirming = false): { value: number; digit: number }[] {
   const out: { value: number; digit: number }[] = [];
   if (f.percent === r.percent) out.push({ value: f.value, digit: f.digit * f.scale });
-  // A bare number is compared in the units its result is written in: "6.6" against "$6.6M", "15" against "15%".
   if (f.bare) out.push({ value: f.written * r.scale, digit: f.digit * r.scale });
-  // ...and a result printed bare under a heading that carries its units ("6.6" under "$M") is compared with the number as written.
-  if (r.bare && !f.bare) out.push({ value: f.written, digit: f.digit });
+  if (confirming && r.bare && !f.bare && !f.percent) out.push({ value: f.written, digit: f.digit });
   return out;
 }
 
@@ -819,7 +822,7 @@ function within(value: number, digit: number, r: WrittenFigure): boolean {
   const tolerance = Math.max(0.01 * book, digit / 2);
   return Math.abs(Math.abs(value) - book) <= tolerance * (1 + 1e-9) + 1e-12;
 }
-const matches = (f: WrittenFigure, r: WrittenFigure): boolean => readings(f, r).some((x) => within(x.value, x.digit, r));
+const matches = (f: WrittenFigure, r: WrittenFigure): boolean => readings(f, r, true).some((x) => within(x.value, x.digit, r));
 
 /** How far apart a figure and a result are, at the reading that brings them closest: 1 is the same figure. */
 function ratioTo(f: WrittenFigure, r: WrittenFigure): number {
@@ -884,11 +887,15 @@ function pairedResult(text: string, f: WrittenFigure, all: readonly WrittenFigur
   const leading = text.slice(prev ? prev.end : from, f.start);
   const before = leading.slice(leading.lastIndexOf(',') + 1);
   const after = text.slice(f.end, next ? next.start : to).split(',')[0];
+  // Words before the figure that name nothing in the working ("Revenue fell 12%" in a case with no revenue result) say what it is
+  // about, so the words after it ("...while costs rose") are not borrowed to pair it with something else.
+  const own = labelWords(before);
   let tied: WorkedResult[] | null = null;
-  for (const words of [labelWords(before), labelWords(after), labelWords(text.slice(from, to))]) {
+  for (const words of [own, labelWords(after), labelWords(text.slice(from, to))]) {
     const r = namedBy(words, results);
     if (Array.isArray(r)) tied ??= r;
     else if (r) return r;
+    else if (words === own && own.length > 0) break;
   }
   return tied;
 }

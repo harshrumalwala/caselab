@@ -744,6 +744,12 @@ it does is in README ("It says whether your figure is right"). What it leaves op
   was on the table at each one. A reply that was dropped because the case moved on while the model was thinking still has its member
   message checked, so the debrief can list a verdict the member never read. A change to the check after a case was played changes what
   that case's debrief is told.
+- **A learner can be held on a part by a rejected figure.** A message with a rejected figure never lands the part, in every mode (the
+  issue's criterion 5), and learning has no clock and never moves a learner on. A learner who keeps a wrong figure and stops writing
+  stays on that part until they press "move on". The dry run shows this: its scripted `coached` learner closes each part with a fixed
+  line that says "Revenue fell 12 percent ...", and in 4 of the 847 cases the book's working has a revenue percentage that 12% does not
+  match, so those 4 learning runs stall at exhibits and fail the dry run's bar. The engine is following the criterion, and the fixed line
+  was never written for any case. Whether the harness or the rule should change was left to the PM on PR #290.
 - **It takes effect only after `npx supabase functions deploy live-case`**, and cases already started pick it up on their next message
   (nothing is stored in the plan).
 

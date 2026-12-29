@@ -3399,6 +3399,28 @@ describe('Bucket confirms or rejects the member\'s figures (issue #285)', () => 
       expect(checkFigures(sol(FREIGHT), undefined, 'The weekly cost is 1.2M')).toEqual([]);
     });
 
+    it('never reads a percentage against a figure that is not one', () => {
+      const PLAIN = { ...GUIDE, rows: [['Rail', '40 x 30 = 1,200'], ['Truck', '120 x 1 = 120']] };
+      const plain = sol({ ...FREIGHT, exhibits: [FLEET, PLAIN] });
+      // "12%" says nothing about a result printed as 1,200 or 120, either way.
+      expect(checkFigures(plain, undefined, 'Rail is 12%')).toEqual([]);
+      expect(checkFigures(plain, undefined, 'Truck is 120%')).toEqual([]);
+    });
+
+    it('uses a scale word against a result printed bare only to confirm, never to reject', () => {
+      const MILLIONS = { ...GUIDE, columns: ['Mode', 'Weekly cost ($M)'], rows: [['Rail', '400 x 0.04 = 16'], ['Truck', '2,400 x 0.005 = 12']] };
+      const millions = sol({ ...FREIGHT, exhibits: [FLEET, MILLIONS] });
+      expect(checkFigures(millions, undefined, 'Rail is 16M').map((v) => [v.said, v.right])).toEqual([['16M', true]]);
+      expect(checkFigures(millions, undefined, 'Rail is 1,600M')).toEqual([]);
+    });
+
+    it('does not borrow the words after a figure when the words before it name something else', () => {
+      // "Revenue" names nothing in this working, so "truck" after the figure is not taken to be what the 450K is.
+      expect(checkFigures(sol(FREIGHT), undefined, 'Revenue fell to 450K while truck costs rose')).toEqual([]);
+      // A figure that leads its clause is named by what follows it.
+      expect(checkFigures(sol(FREIGHT), undefined, '450K for truck').map((v) => [v.said, v.right])).toEqual([['450K', false]]);
+    });
+
     it('confirms a figure whose words name several results only against one of those', () => {
       const ANNUAL = { ...GUIDE, columns: ['Mode', 'Weekly cost', 'Annual cost'], rows: [['Rail', '40 x $40,000 = $1.6M', '52 x $1.6M = $83.2M'], ['Truck', '120 x $5,000 = $600K', '52 x $600K = $31.2M']] };
       const both = sol({ ...FREIGHT, exhibits: [FLEET, ANNUAL] });
