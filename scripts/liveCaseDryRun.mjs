@@ -306,8 +306,14 @@ export const CANDIDATE_SPECS = {
      */
     says: (written) => (written === 0 ? 'gaveUp' : written === 1 ? 'stuck' : 'step'),
     exhibitTurn: (written) => ({ assessment: 'progress', beatComplete: written >= 2 }),
-    endsBeats: true, // by completing every one of them, after the help
-    beat: (written) => (written <= 2 ? 'write' : 'wait'),
+    endsBeats: true, // by completing every one of them, after the help, or by "move on" when the part is still open after that
+    /**
+     * Its closing line names a figure ("Revenue fell 12 percent ..."), which the engine checks against the case's own working (issue
+     * #285). Where the book has a revenue percentage it does not match, the engine rejects it and the part stays open: a learner's part
+     * has no clock to end it, so, as a real learner would, this one then presses "move on". The line is unchanged, so the rejection is
+     * still played (PM, PR #290).
+     */
+    beat: (written) => (written <= 2 ? 'write' : 'moveOn'),
   },
   probing: {
     what: 'asks for figures, which the model marks as a request for data, and then chooses "move on"',

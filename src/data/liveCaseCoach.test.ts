@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   checkFigures,
+  verdictLine,
   computedCells,
   figuresChecked,
   figuresIn,
@@ -3371,10 +3372,27 @@ describe('Bucket confirms or rejects the member\'s figures (issue #285)', () => 
       expect(verdicts('Annual revenue is 6.8M')).toEqual([['6.8M', false]]);
     });
 
-    it('allows the rounding of the last digit the member wrote', () => {
-      // "6.6M" covers 6.55M to 6.65M; "7M" is rounded to the million, so it covers 6.5M to 7.5M.
-      expect(verdicts('Annual revenue is 7M')).toEqual([['7M', true]]);
-      expect(verdicts('Annual revenue is 6.5M')).toEqual([['6.5M', false]]);
+    it('calls a figure inside its own rounding but more than 5% off close, not right (PM, PR #290)', () => {
+      const graded = (raw: unknown, beat: typeof step0 | undefined, text: string) =>
+        checkFigures(sol(raw), beat, text).map((v) => [v.said, v.right ? 'right' : v.close ? 'close' : 'wrong']);
+      // "7M" is rounded to the million, so it covers 6.5M to 7.5M, but it is 6% off 6.6M.
+      expect(graded(BAKERY, step0, 'Annual revenue is 7M')).toEqual([['7M', 'close']]);
+      // Outside its own rounding it is simply wrong.
+      expect(graded(BAKERY, step0, 'Annual revenue is 6.5M')).toEqual([['6.5M', 'wrong']]);
+      const costs = { ...BAKERY, steps: [{ ...BAKERY.steps[0], calc: ['Line costs = 40,000 x $30 = $1.2M', 'Annual revenue = 219,333 x $30 = $6.58M'] }] };
+      expect(graded(costs, step0, 'Line costs are 1M')).toEqual([['1M', 'close']]);
+      // Within its rounding and within 5% (here within 1% as well) it stays right.
+      expect(graded(costs, step0, 'Annual revenue is 6.6M')).toEqual([['6.6M', 'right']]);
+      // 3.3% off but outside its own rounding (6.75M to 6.85M): wrong.
+      expect(graded(costs, step0, 'Annual revenue is 6.8M')).toEqual([['6.8M', 'wrong']]);
+      // Inside its own rounding and 4.5% off: right.
+      const near = { ...BAKERY, steps: [{ ...BAKERY.steps[0], calc: ['Annual revenue = 223,333 x $30 = $6.7M'] }] };
+      expect(graded(near, step0, 'Annual revenue is 7M')).toEqual([['7M', 'right']]);
+    });
+
+    it('says close in the same words in every mode', () => {
+      const [v] = checkFigures(sol(BAKERY), step0, 'Annual revenue is 7M');
+      for (const mode of ['practice', 'interview', 'learning'] as const) expect(verdictLine(v, mode)).toBe('7M is close; take it to one more digit.');
     });
 
     it('compares percentages in points, and a bare number as a percentage when the result is one', () => {
@@ -3494,6 +3512,36 @@ describe('Bucket confirms or rejects the member\'s figures (issue #285)', () => 
       expect(r.beatsShown).toBe(1);
       expect(after.asked).toBe(2); // and a step forward would have set this back to 0
       expect(after.partials).toBe(1);
+    });
+
+    it('a close figure is not a rejection: the part still closes and the score stands', async () => {
+      const id = await onFirstPart(FREIGHT, 'learning');
+      w.script.reply = () => turn('That is the lesson on this one.', { assessment: 'progress', beat_complete: true });
+      // 2M is inside its own rounding of the book's $1.6M, and 25% off it.
+      const r = await say(id, 'Rail comes to 2M a week, the costliest, so cut rail first');
+      expect(r.messages.find((m) => m.text.startsWith('2M'))?.text).toBe('2M is close; take it to one more digit. That is the lesson on this one.');
+      expect(w.db.get(id)!.state.beats[0].outcome).toBe('independent');
+      const [close] = checkFigures(sol(FREIGHT), undefined, 'Rail is 2M');
+      const t = parseTurn(JSON.stringify(turn('Go on.', { assessment: 'progress', beat_complete: true })), [], FALLBACK, 700, 'none', [], {
+        mode: 'interview',
+        kind: 'exhibit',
+        memberText: 'Rail is 2M, so cut rail',
+        verdicts: [close],
+      })!;
+      expect([t.assessment, t.beatComplete]).toEqual(['progress', true]);
+    });
+
+    it('lists a close figure to the debrief as close', async () => {
+      const id = await onFirstPart(FREIGHT, 'practice');
+      w.script.reply = () => turn('Go on.', { assessment: 'progress' });
+      await say(id, 'Rail is 2M a week');
+      w.script.reply = (kind) => (kind === 'feedback' ? GOOD_FEEDBACK : kind === 'delivery' ? GOOD_DELIVERY : turn('ok'));
+      await call({ type: 'end', sessionId: id });
+      await call({ type: 'finish', sessionId: id });
+      const sent = lastAsked('feedback').messages[0].content;
+      expect(sent).toContain('Close, and asked for one more digit: "2M" (Rail / Weekly cost), where the book\'s working has $1.6M.');
+      expect(sent).toContain('Told it did not match: (none).');
+      expect(sent).toContain('describe a close figure as close');
     });
 
     it('a message whose figures are all right moves on as before', async () => {

@@ -813,16 +813,29 @@ function readings(f: WrittenFigure, r: WrittenFigure, confirming = false): { val
   return out;
 }
 
+/** What the engine says a figure is against one result. */
+type Grade = 'right' | 'close' | 'wrong';
+/** Within the member's own rounding but further off than this, a figure is close rather than right: "7M" for 6.6M (PM, PR #290). */
+const CLOSE_BEYOND = 0.05;
+const upTo = (diff: number, limit: number): boolean => diff <= limit * (1 + 1e-9) + 1e-12;
+
 /**
- * Equal when the difference is within 1% of the book's figure, or within half a unit of the last digit the member wrote ("6.6M" covers
- * 6.55M to 6.65M), whichever is wider. Signs are not compared: a book prints a loss as "(5)", "-5" or a word.
+ * Right when the difference is within 1% of the book's figure, or within half a unit of the last digit the member wrote ("6.6M" covers
+ * 6.55M to 6.65M) and within 5%. Close when it is within their rounding but more than 5% off ("7M" for 6.6M, "1M" for 1.2M): the
+ * figure is not wrong, it is too coarse to call right. Signs are not compared: a book prints a loss as "(5)", "-5" or a word.
  */
-function within(value: number, digit: number, r: WrittenFigure): boolean {
+function gradeAt(value: number, digit: number, r: WrittenFigure): Grade {
   const book = Math.abs(r.value);
-  const tolerance = Math.max(0.01 * book, digit / 2);
-  return Math.abs(Math.abs(value) - book) <= tolerance * (1 + 1e-9) + 1e-12;
+  const diff = Math.abs(Math.abs(value) - book);
+  if (upTo(diff, 0.01 * book)) return 'right';
+  if (!upTo(diff, digit / 2)) return 'wrong';
+  return upTo(diff, CLOSE_BEYOND * book) ? 'right' : 'close';
 }
-const matches = (f: WrittenFigure, r: WrittenFigure): boolean => readings(f, r, true).some((x) => within(x.value, x.digit, r));
+/** The best grade any reading of the figure earns against the result. */
+function grade(f: WrittenFigure, r: WrittenFigure): Grade {
+  const grades = readings(f, r, true).map((x) => gradeAt(x.value, x.digit, r));
+  return grades.includes('right') ? 'right' : grades.includes('close') ? 'close' : 'wrong';
+}
 
 /** How far apart a figure and a result are, at the reading that brings them closest: 1 is the same figure. */
 function ratioTo(f: WrittenFigure, r: WrittenFigure): number {
@@ -905,11 +918,17 @@ export interface FigureVerdict {
   /** Their figure, as they wrote it. */
   said: string;
   right: boolean;
+  /** Within their rounding but more than 5% off: not right, and not a rejection either. */
+  close: boolean;
   /** The result it was checked against. */
   result: WorkedResult;
   /** Where to look again, for a practice case: one of their own figures or a part of their method, never the book's figure. */
   recheck: string;
 }
+
+/** A figure the engine told them does not match: the only verdict that holds the part open and the score down. */
+export const isRejected = (v: FigureVerdict): boolean => !v.right && !v.close;
+const verdictOf = (said: string, g: Grade, result: WorkedResult, recheck = ''): FigureVerdict => ({ said, right: g === 'right', close: g === 'close', result, recheck });
 
 /** What to look at again, from their own working: an operand the book does not use, a step left out, or the zeros. */
 function recheckFor(text: string, f: WrittenFigure, all: readonly WrittenFigure[], r: WorkedResult): string {
@@ -964,18 +983,23 @@ export function checkFigures(sol: LiveSolution, beat: Beat | undefined, message:
     if (out.some((v) => v.said === f.raw)) continue;
     const paired = pairedResult(text, f, all, results);
     if (small) {
-      if (paired && !Array.isArray(paired) && paired.figure.scale > 1 && matches(f, paired.figure)) out.push({ said: f.raw, right: true, result: paired, recheck: '' });
+      const one = paired && !Array.isArray(paired) && paired.figure.scale > 1 ? paired : null;
+      const g = one ? grade(f, one.figure) : 'wrong';
+      if (one && g !== 'wrong') out.push(verdictOf(f.raw, g, one));
       continue;
     }
-    // Words that name several results narrow what it can be confirmed against to those: never a result they did not name.
-    const matching = (Array.isArray(paired) ? paired : results).find((r) => matches(f, r.figure));
+    // Words that name several results narrow what it can be confirmed against to those: never a result they did not name. A figure no
+    // words pair is confirmed only when it is right outright; "close" needs the words to say which result it was an attempt at.
+    const tied = Array.isArray(paired) ? paired : null;
+    const matching =
+      (tied ?? results).find((r) => grade(f, r.figure) === 'right') ?? tied?.find((r) => grade(f, r.figure) === 'close');
     if (!matching && inputs.has(figureKey(f))) continue;
     const named = Array.isArray(paired) ? null : paired;
     const ratio = named ? ratioTo(f, named.figure) : Infinity;
     if (named && ratio <= MAX_APART && ratio >= 1 / MAX_APART) {
-      const right = matches(f, named.figure);
-      out.push({ said: f.raw, right, result: named, recheck: right ? '' : recheckFor(text, f, all, named) });
-    } else if (matching) out.push({ said: f.raw, right: true, result: matching, recheck: '' });
+      const g = grade(f, named.figure);
+      out.push(verdictOf(f.raw, g, named, g === 'wrong' ? recheckFor(text, f, all, named) : ''));
+    } else if (matching) out.push(verdictOf(f.raw, grade(f, matching.figure), matching));
   }
   return out;
 }
@@ -983,6 +1007,7 @@ export function checkFigures(sol: LiveSolution, beat: Beat | undefined, message:
 /** The engine's line on one figure, in the mode's words. A rejection never gives the right figure, except to a learner who has tried. */
 export function verdictLine(v: FigureVerdict, mode: LiveMode): string {
   if (v.right) return `${v.said} is right.`;
+  if (v.close) return `${v.said} is close; take it to one more digit.`;
   if (mode === 'interview') return `Check your working on ${v.said}: it doesn't match my numbers.`;
   if (mode === 'learning') return `Check ${v.said}: it doesn't match my numbers. I get ${v.result.working.replace(/[.\s]+$/, '')}.`;
   return `Check ${v.said}: it doesn't match my numbers. ${v.recheck}`;
@@ -1812,7 +1837,7 @@ export function parseTurn(
   // A message with a figure the engine has just told them is wrong is not a step forward and does not land the point (issue #285):
   // it is scored at most 'partial', so it resets nothing a step forward resets, and the part stays open.
   const verdicts = opts.verdicts ?? [];
-  const rejected = verdicts.some((v) => !v.right);
+  const rejected = verdicts.some(isRejected);
   const assessment: Assessment = rejected && held0 === 'progress' ? 'partial' : held0;
   const beatComplete = o.beat_complete === true && !rejected;
   const dataRequest = o.data_request === true;
@@ -2005,9 +2030,12 @@ function figuresCheckedText(sol: LiveSolution, state: SessionState): string {
   if (all.length === 0) return '';
   const what = (v: FigureVerdict): string => (v.result.labelText ? ` (${v.result.labelText})` : '');
   const right = all.filter((v) => v.right).map((v) => `"${v.said}"${what(v)}`);
-  const wrong = all.filter((v) => !v.right).map((v) => `"${v.said}"${what(v)}, where the book's working has ${v.result.figure.raw}`);
-  return `Figures the interviewer checked against the book's working during the case, and told the student at the time. Your feedback must agree with these verdicts: never call a confirmed figure wrong or a rejected one right.
+  const book = (v: FigureVerdict): string => `${what(v)}, where the book's working has ${v.result.figure.raw}`;
+  const close = all.filter((v) => v.close).map((v) => `"${v.said}"${book(v)}`);
+  const wrong = all.filter(isRejected).map((v) => `"${v.said}"${book(v)}`);
+  return `Figures the interviewer checked against the book's working during the case, and told the student at the time. Your feedback must agree with these verdicts: never call a confirmed figure wrong or a rejected one right, and describe a close figure as close (right within the student's rounding, but too coarse to call right).
 Confirmed as right: ${right.join('; ') || '(none)'}.
+Close, and asked for one more digit: ${close.join('; ') || '(none)'}.
 Told it did not match: ${wrong.join('; ') || '(none)'}.`;
 }
 
@@ -2314,7 +2342,7 @@ const beatOnTheTable = (state: SessionState): Beat | undefined => {
 /** A turn that never went near the model's words, with the engine's verdicts in front of it and a rejection holding its score. */
 function withVerdicts(turn: Turn, verdicts: readonly FigureVerdict[], mode: LiveMode): Turn {
   if (verdicts.length === 0) return turn;
-  const rejected = verdicts.some((v) => !v.right);
+  const rejected = verdicts.some(isRejected);
   return {
     ...turn,
     message: withVerdictLines(turn.message, verdicts, mode),

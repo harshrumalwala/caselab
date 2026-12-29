@@ -462,6 +462,24 @@ describe('the shapes the engine branches on', () => {
     expect(outcomes(await playRich('practice', 'brisk'))).not.toContain('hinted');
   });
 
+  it('presses "move on" when its closing figure is rejected and the part stays open (issue #285)', async () => {
+    // The book's own working has a revenue figure that the candidate's closing "Revenue fell 12 percent" does not match.
+    const revenue = exhibit(8, {
+      title: 'Exhibit 8: Solution to the revenue change',
+      caption: "The book's working, for the interviewer only.",
+      columns: ['Line', 'Value'],
+      rows: [['Revenue growth', '= 30%']],
+    });
+    const judged = writeUp({ recommendation: longRecommendation, exhibits: [exhibit(1), revenue] });
+    const learning = await playCase(judged, 'learning', 'coached', engine);
+    expect(reachedEnd(learning), `learning/coached finished at ${learning.stage}`).toBe(true);
+    // The working is the interviewer's for the whole case, so every part's closing line is checked against it.
+    expect(outcomes(learning).length).toBeGreaterThan(0);
+    expect(outcomes(learning).every((o) => o === 'member_moved'), outcomes(learning).join(', ')).toBe(true);
+    // Where the closing figure is not judged, the part closes on it as before and nothing is pressed.
+    expect(outcomes(await playRich('learning', 'coached'))).not.toContain('member_moved');
+  });
+
   it("holds the model's score to what the member wrote, in both directions", async () => {
     // The `coached` candidate's model calls all three of its messages a step forward. The first two are not: one is giving up and one
     // names a figure and says plainly they do not know what to do with it, so the help ladder engages anyway.

@@ -727,8 +727,11 @@ it does is in README ("It says whether your figure is right"). What it leaves op
   is") goes through; the directive is the first line and this is the net, as with `withoutVerdicts`.
 - **After a member states a figure, an opening "Right." or "Exactly." goes too**, in every mode, because it reads as confirming the
   figure. In an interview that word was also part of the neutral acknowledgement; what follows it in the sentence is kept.
-- **The tolerance is the issue's rule as written**: within 1% or half a unit of the last digit written, whichever is wider. So a figure
-  rounded to one significant digit is generous: "7M" is right for 6.6M, and "1M" is right for 1.2M.
+- **A whole number ending in zeros is read at its last digit.** "Within half a unit of the last digit written" cannot tell "80%" meant
+  as a rounding to the ten from "80%" meant exactly, so "80%" for 82% is rejected, as are "800" for 820 and "20K" for 18.5K. Over the
+  library, stating every labelled result rounded to one significant digit gave 1,670 rejections, all of them this shape (2026-12-29).
+  Whether such a figure should count as close is open. (The first build's "whichever is wider" rule called "7M" right for 6.6M; since
+  PR #290's review a figure inside its rounding but more than 5% off is close, which is not a rejection.)
 - **Signs are not compared** (a book prints a loss as "(5)", "-5" or a word), so a figure with the wrong sign is checked on its size.
 - **Pairing is by words, so it can pair wrongly.** A figure the member derived for some in-between step that the book does not list,
   said next to a word that names one result, is compared with that result and can be rejected though it is right for what the member
@@ -745,11 +748,11 @@ it does is in README ("It says whether your figure is right"). What it leaves op
   message checked, so the debrief can list a verdict the member never read. A change to the check after a case was played changes what
   that case's debrief is told.
 - **A learner can be held on a part by a rejected figure.** A message with a rejected figure never lands the part, in every mode (the
-  issue's criterion 5), and learning has no clock and never moves a learner on. A learner who keeps a wrong figure and stops writing
-  stays on that part until they press "move on". The dry run shows this: its scripted `coached` learner closes each part with a fixed
-  line that says "Revenue fell 12 percent ...", and in 4 of the 847 cases the book's working has a revenue percentage that 12% does not
-  match, so those 4 learning runs stall at exhibits and fail the dry run's bar. The engine is following the criterion, and the fixed line
-  was never written for any case. Whether the harness or the rule should change was left to the PM on PR #290.
+  issue's criterion 5), and learning has no clock and never moves a learner on, so a learner who keeps a wrong figure stays on that part
+  until they correct it or press "move on". By design (PM, PR #290): a learner sets the pace and has the button. The dry run's scripted
+  `coached` learner closes each part with a fixed line that says "Revenue fell 12 percent ...", and in 4 of the 847 cases the book's
+  working has a revenue percentage that 12% does not match. It stalled there until PR #290 made it press "move on" when its part is
+  still open after its last message, as a real learner would; the line is unchanged, so the rejection is still played.
 - **It takes effect only after `npx supabase functions deploy live-case`**, and cases already started pick it up on their next message
   (nothing is stored in the plan).
 
